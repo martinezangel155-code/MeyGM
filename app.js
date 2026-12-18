@@ -119,7 +119,7 @@ function completeTask(t, evidence) {
 let view = "hoy", sub = {};
 function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 function render() {
-  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["registros","auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["buscar","registros","auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
   banner();
   const fn = VIEWS[view] || VIEWS.hoy;
   $("#view").innerHTML = fn();
@@ -260,20 +260,7 @@ function issueRow(i) {
   return `<div class="item"><div class="body"><button class="t" data-act="editIssue" data-id="${i.id}">${esc(i.title)}</button><div class="tags">${demoTag(i)}${pill}${i.isRisk ? `<span class="pill ${i.severity === "Alta" ? "r" : "y"}">Riesgo ${esc(i.severity || "")}</span>` : ""}${i.isRisk && i.escalate ? '<span class="late">Escalar</span>' : ""}<span class="tag">${esc(i.area || "Sin área")}</span>${i.private ? "<span>Privado</span>" : ""}</div>${i.nextStep ? `<div class="why">Siguiente paso: ${esc(i.nextStep)}</div>` : ""}</div></div>`;
 }
 
-VIEWS.mas = () => `<h2>Más</h2>${[
-  ["asistente", "Asistente (IA)", "Pregúntale qué hacer, pídele borradores o ideas. Solo propone: nada se guarda sin que tú lo confirmes."],
-  ["biblioteca", "Cargos y manual de procedimientos", "Funciones típicas de cada cargo en una empresa de produce y 17 procedimientos base para adaptar."],
-  ["registros", "Registros: temperaturas, inspecciones y capacitaciones", "Lecturas de cámaras en °C/°F con alertas, recorridos rápidos de inocuidad y seguridad, y vencimientos de capacitación."],
-  ["auditoria", "Preparación de auditoría", "PrimusGFS v4.0, FDA y seguridad laboral OSHA para el warehouse: documento, responsable, fecha y porcentaje de avance."],
-  ["productos", "Productos y calidad", "Temperatura, humedad, vida útil, etileno y cuidados de cada producto, con fuentes (FDA, UC Davis, USDA, PrimusGFS)."],
-  ["indicadores", "Indicadores", "Fórmula, fuente, línea base y valores. Si falta un dato se muestra “Sin datos”."],
-  ["incidentes", "Reclamos y créditos", "Incidentes con reclamos y créditos separados, sin duplicar pérdidas."],
-  ["informes", "Informes", "Resumen semanal e informe del día 30, con vista previa sin notas privadas."],
-  ["oportunidades", "Oportunidades", "Registro sencillo de oportunidades comerciales y de abastecimiento."],
-  ["estructura", "Estructura", "Organigrama actual por confirmar y propuestas de estructura."],
-  ["documentos", "Documentos y plantillas", "Entrevistas, revisión de un pedido, descripción de cargo y procedimientos."],
-  ["datos", "Datos, respaldo y sincronización", "Respaldo, restauración, CSV, datos de demostración e inicio de sesión."]
-].map(([v, t, d]) => `<button class="card" style="width:100%;text-align:start" data-act="go" data-view="${v}"><h3>${t}</h3><p class="muted">${d}</p></button>`).join("")}`;
+VIEWS.mas = () => `<h2>Más</h2><button class="card searchbar" data-act="go" data-view="buscar"><span aria-hidden="true">🔍</span> Buscar en toda la app</button>${MAS_GROUPS.map(([g, its]) => `<h3 class="grp">${esc(g)}</h3><div class="mgrid">${its.map(([v, i, ti, d]) => `<button class="mtile" ${v === "capacitaciones" ? 'data-act="qGo" data-view="registros" data-rt="cap"' : `data-act="go" data-view="${v}"`}><span class="qi" aria-hidden="true">${i}</span><b>${ti}</b><span class="small muted">${d}</span></button>`).join("")}</div>`).join("")}`;
 
 VIEWS.indicadores = () => {
   const ks = all("kpi");
@@ -561,6 +548,55 @@ function capReport() {
   const td = today(); const tr = all("training").sort((a, b) => a.person.localeCompare(b.person) || (b.date || "").localeCompare(a.date || ""));
   openSheet(`${sheetHead("Capacitaciones", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Registro de capacitaciones</h2><p class="small">Fecha: ${esc(fmtLong(td))}</p><table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Persona</th><th align="left">Tema</th><th align="left">Fecha</th><th align="left">Vence</th><th align="left">Dio</th><th align="left">Evidencia</th></tr>${tr.map(t => `<tr style="border-top:1px solid #ccc"><td>${esc(t.person)}</td><td>${esc(t.topic)}</td><td>${esc(fmtY(t.date))}</td><td>${trainExp(t) ? esc(fmtY(trainExp(t))) + (trainExp(t) < td ? " (VENCIDA)" : "") : "—"}</td><td>${esc(t.trainer || "")}</td><td>${esc(t.evidence || "")}</td></tr>`).join("")}</table></div>`);
 }
+
+/* ---------- facilidad de uso: acción rápida, buscador, menú ---------- */
+function quickSheet() {
+  const acts = [
+    ["🌡️", "Registrar temperatura", rooms().length ? 'data-act="tempNew"' : 'data-act="qGo" data-view="registros" data-rt="temp"'],
+    ["✅", "Recorrido de inocuidad", 'data-act="inspNew" data-tpl="bpm"'],
+    ["🦺", "Recorrido de seguridad", 'data-act="inspNew" data-tpl="seg"'],
+    ["📝", "Nueva tarea", 'data-act="newTask"'],
+    ["🎓", "Registrar capacitación", 'data-act="capNew"'],
+    ["⚠️", "Reclamo de cliente", 'data-act="newIncident"'],
+    ["🤖", "Preguntar a la IA", 'data-act="qGo" data-view="asistente"'],
+    ["🔍", "Buscar", 'data-act="qGo" data-view="buscar"']
+  ];
+  openSheet(`${sheetHead("¿Qué quieres hacer?")}<div class="qgrid">${acts.map(([i, t, a]) => `<button class="qtile" ${a}><span class="qi" aria-hidden="true">${i}</span>${t}</button>`).join("")}</div>`);
+}
+const norm = s => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function searchHtml(q) {
+  const words = norm(q).split(/\s+/).filter(Boolean); if (!words.length) return '<div class="empty">Escribe una palabra: un producto, una persona, un tema o un documento.</div>';
+  const hit = (...fs) => { const s = norm(fs.join(" ")); return words.every(w => s.includes(w)); };
+  const G = [];
+  const add = (title, rows) => { if (rows.length) G.push(`<h2>${esc(title)} <span class="muted small">(${rows.length})</span></h2><div class="card">${rows.slice(0, 12).join("")}${rows.length > 12 ? `<p class="small muted">y ${rows.length - 12} más; escribe otra palabra para afinar.</p>` : ""}</div>`); };
+  const row = (attrs, title, sub2) => `<div class="item"><div class="body"><button class="t" ${attrs}>${esc(title)}</button>${sub2 ? `<div class="small muted">${esc(sub2)}</div>` : ""}</div></div>`;
+  add("Tareas", all("task").filter(t => hit(t.title, t.next, t.area, t.owner, t.evidence)).map(t => row(`data-act="editTask" data-id="${t.id}"`, t.title, `${t.status} · ${t.area || "Sin área"}`)));
+  add("Productos", C.PRODUCTS.filter(p => hit(p.name, p.group, p.risks, p.care)).map(p => row(`data-act="goProd" data-pid="${p.id}"`, p.name, `${p.tempC} · ${p.tempF} · ${p.life}`)));
+  add("Capacitaciones", all("training").filter(t => hit(t.person, t.topic, t.trainer)).map(t => row(`data-act="capEdit" data-id="${t.id}"`, `${t.person} · ${t.topic}`, `${fmtY(t.date)}${t.expires ? " · vence " + fmtY(t.expires) : ""}`)));
+  add("Personas y estructura", all("person").filter(p => hit(p.name, p.role, p.area, p.duties)).map(p => row(`data-act="editPerson" data-id="${p.id}"`, `${p.name} · ${p.role || ""}`, `${p.status || ""} · ${p.area || ""}`)));
+  const auHits = []; Object.entries(AU.lists).forEach(([k, l]) => l.modules.forEach(m => m.items.forEach(i => { if (hit(i.text, i.evidence, m.name, (auRec(i.id) || {}).doc)) auHits.push(row(`data-act="goAudit" data-k="${k}" data-aid="${i.id}"`, i.text, `${l.title} · ${auStatus(i.id)}`)); })));
+  add("Requisitos de auditoría y seguridad", auHits);
+  add("Procedimientos", LIB.SOPS.filter(x => hit(x.code, x.title, x.objective, x.steps.join(" "))).map(x => row(`data-act="btab" data-go="biblioteca" data-k="manual" data-open="${x.id}"`, `${x.code} · ${x.title}`, x.area)));
+  add("Cargos", LIB.ROLES.filter(r => hit(r.name, r.area, r.duties.join(" "))).map(r => row(`data-act="btab" data-go="biblioteca" data-k="cargos"`, r.name, r.area)));
+  add("Documentos", all("doc").filter(d => hit(d.title, d.content)).map(d => row(`data-act="editDoc" data-id="${d.id}"`, d.title, `${d.status || ""}${d.private ? " · privado" : ""}`)));
+  add("Reuniones", all("meeting").filter(m => hit(m.title, m.notes, m.attendees)).map(m => row(`data-act="editMeeting" data-id="${m.id}"`, m.title, fmtY(m.date))));
+  add("Decisiones y aprobaciones", all("approval").filter(a => hit(a.decision, a.context, a.decider)).map(a => row(`data-act="editApproval" data-id="${a.id}"`, a.decision, a.status)));
+  add("Riesgos y hallazgos", all("issue").filter(i => hit(i.title, i.nextStep, i.area)).map(i => row(`data-act="editIssue" data-id="${i.id}"`, i.title, i.status)));
+  add("Reclamos y créditos", all("incident").filter(i => hit(i.title, i.customer, i.product, i.cause)).map(i => row(`data-act="editIncident" data-id="${i.id}"`, i.title, `${i.customer || ""} ${i.product || ""}`)));
+  add("Oportunidades", all("opp").filter(o => hit(o.name, o.party, o.notes)).map(o => row(`data-act="editOpp" data-id="${o.id}"`, o.name, o.status)));
+  add("Cámaras", rooms().filter(r => hit(r.name)).map(r => row(`data-act="roomEdit" data-id="${r.id}"`, r.name, rangeTxt(r))));
+  add("Recorridos", all("insp").filter(x => hit(x.name, x.by, x.answers.map(a => a.note).join(" "))).map(x => row(`data-act="inspView" data-id="${x.id}"`, x.name, `${fmtY(x.date)} · ${x.score}%`)));
+  return G.length ? G.join("") : '<div class="empty">No encontré nada con esas palabras.</div>';
+}
+VIEWS.buscar = () => `<h2>Buscar</h2><div class="card"><input id="searchQ" type="search" value="${esc(sub.sq || "")}" placeholder="Ej.: albahaca, Pedro, plagas, montacargas" aria-label="Buscar" autocomplete="off"></div><div id="searchRes">${searchHtml(sub.sq || "")}</div>`;
+const MAS_GROUPS = [
+  ["Asistente", [["asistente", "🤖", "Asistente (IA)", "Pregúntale, pídele borradores e ideas"], ["buscar", "🔍", "Buscar", "Encuentra cualquier cosa en la app"]]],
+  ["Calidad e inocuidad", [["registros", "🌡️", "Registros", "Temperaturas, recorridos y capacitaciones"], ["auditoria", "✅", "Auditoría", "PrimusGFS, FDA y OSHA con avance"], ["productos", "🌿", "Productos y calidad", "Temperatura y vida útil por producto"], ["biblioteca", "📘", "Cargos y manual", "Funciones y 17 procedimientos"]]],
+  ["Gente y estructura", [["estructura", "🏢", "Estructura", "Organigrama actual y propuesto"], ["capacitaciones", "🎓", "Capacitaciones", "Quién tiene qué y cuándo vence"]]],
+  ["Negocio", [["indicadores", "📊", "Indicadores", "Fórmula, fuente y valores"], ["incidentes", "⚠️", "Reclamos y créditos", "Incidentes de clientes"], ["oportunidades", "💡", "Oportunidades", "Comerciales y de abastecimiento"]]],
+  ["Reportes y documentos", [["informes", "📄", "Informes", "Semanal y día 30, sin notas privadas"], ["documentos", "📁", "Documentos y plantillas", "Borradores y plantillas"]]],
+  ["Configuración", [["datos", "⚙️", "Datos y respaldo", "Respaldo, sincronización y cuenta"]]]
+];
 
 /* ---------- biblioteca: cargos y manual ---------- */
 const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
@@ -1008,6 +1044,10 @@ document.addEventListener("click", async e => {
     case "aftab": sub.af = b.dataset.k; render(); break;
     case "aktab": sub.ak = b.dataset.k; render(); break;
     case "rtab": sub.rt = b.dataset.k; render(); break;
+    case "quick": quickSheet(); break;
+    case "qGo": closeSheet(); if (b.dataset.rt) sub.rt = b.dataset.rt; go(b.dataset.view); if (b.dataset.view === "buscar") { const i = $("#searchQ"); i && i.focus(); } break;
+    case "goProd": sub.pt = "productos"; sub.op ||= new Set(); sub.op.add(b.dataset.pid); go("productos"); { const d = document.querySelector(`[data-pid="${b.dataset.pid}"]`); d && d.scrollIntoView(); } break;
+    case "goAudit": sub.ak = b.dataset.k; sub.af = "todos"; sub.ao ||= new Set(); sub.ao.add(b.dataset.aid); go("auditoria"); { const d = document.querySelector(`[data-au="${b.dataset.aid}"]`); d && d.scrollIntoView(); } break;
     case "roomNew": roomForm(); break;
     case "roomEdit": roomForm(get(id)); break;
     case "tempNew": tempForm(b.dataset.room); break;
@@ -1096,7 +1136,7 @@ document.addEventListener("change", e => {
   if (el.dataset.step != null) { const f = el.closest("form"); const t = get(f.dataset.id); if (t) { t.steps[Number(el.dataset.step)].done = el.checked; const nx = t.steps.find(s => !s.done); if (nx) t.next = nx.t; put(t); f.next.value = t.next || ""; render(); } return; }
   const fil = el.closest("[data-filter]"); if (fil) { const f = sub[fil.dataset.filter]; f[el.name] = el.value; if (el.name !== "q") render(); }
 });
-document.addEventListener("input", e => { const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
+document.addEventListener("input", e => { if (e.target.id === "searchQ") { sub.sq = e.target.value; clearTimeout(window.__sq); window.__sq = setTimeout(() => { const r = $("#searchRes"); if (r) r.innerHTML = searchHtml(sub.sq); }, 150); return; } const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 document.addEventListener("toggle", e => { const d = e.target; if (d.dataset && d.dataset.pid && d.tagName === "DETAILS") { sub.op ||= new Set(); d.open ? sub.op.add(d.dataset.pid) : sub.op.delete(d.dataset.pid); } if (d.dataset && d.dataset.au && d.tagName === "DETAILS") { sub.ao ||= new Set(); d.open ? sub.ao.add(d.dataset.au) : sub.ao.delete(d.dataset.au); } }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
 

@@ -110,3 +110,16 @@ th,td{text-align:start;border-bottom:1px solid var(--line);padding:6px 4px;verti
 .cmp{display:grid;gap:12px}@media(min-width:900px){.cmp{grid-template-columns:1fr 1fr}}
 @media print{.org{overflow:visible}.node{break-inside:avoid}}
 .yn{display:flex;gap:6px;margin-bottom:6px}.yn label{flex:1;margin:0}.yn input{position:absolute;opacity:0;pointer-events:none}.yn span{display:block;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px;font-weight:600;font-size:14px;color:var(--ink)}.yn input:checked+span{background:var(--leaf);color:#fff;border-color:var(--leaf)}.yn input:focus-visible+span{outline:2px solid var(--leaf);outline-offset:2px}
+.fab{position:fixed;right:16px;bottom:calc(70px + env(safe-area-inset-bottom));z-index:30;width:58px;height:58px;border-radius:50%;border:0;background:var(--leaf);color:#fff;font-size:32px;line-height:1;font-weight:400;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer}
+@media(min-width:900px){.fab{bottom:24px;right:24px}}
+main.wrap{padding-bottom:80px}
+.qgrid,.mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}
+.qtile,.mtile{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:start;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:14px 12px;font:inherit;font-weight:600;cursor:pointer;min-height:84px}
+.qtile{align-items:center;text-align:center;justify-content:center}
+.qi{font-size:26px;line-height:1}
+.mtile b{font-size:15px}.mtile .small{font-weight:400}
+h3.grp{margin:18px 0 0;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
+.searchbar{width:100%;text-align:start;font:inherit;color:var(--mute);cursor:pointer}
+#searchQ{width:100%;font-size:17px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);box-sizing:border-box}
+@media print{.fab{display:none!important}}
+header.top .row{flex-wrap:nowrap}header.top .wrap>div:first-child{flex:1;min-width:0}header.top .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header.top .chip{white-space:nowrap}
