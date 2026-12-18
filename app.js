@@ -2,7 +2,7 @@
    Datos: localStorage (modo local) y, si se activa, sincronización privada con Supabase. */
 (function () {
 "use strict";
-const C = window.SH; const LIB = window.SH_LIB || { ROLES: [], SOPS: [] };
+const C = window.SH; const LIB = window.SH_LIB || { ROLES: [], SOPS: [] }; const AU = window.SH_AUDIT || { modules: [], statuses: [] };
 const KEY = "shmg.v1";
 const SB_URL = "https://hzfbcazantfjgugddkwa.supabase.co";
 const SB_KEY = "sb_publishable_n9Jwke37B5bsMGahWPyN-A_4c66BSNq";
@@ -119,7 +119,7 @@ function completeTask(t, evidence) {
 let view = "hoy", sub = {};
 function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 function render() {
-  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
   banner();
   const fn = VIEWS[view] || VIEWS.hoy;
   $("#view").innerHTML = fn();
@@ -261,7 +261,8 @@ function issueRow(i) {
 
 VIEWS.mas = () => `<h2>Más</h2>${[
   ["asistente", "Asistente (IA)", "Pregúntale qué hacer, pídele borradores o ideas. Solo propone: nada se guarda sin que tú lo confirmes."],
-  ["biblioteca", "Cargos y manual de procedimientos", "Funciones típicas de cada cargo en una empresa de produce y 18 procedimientos base para adaptar."],
+  ["biblioteca", "Cargos y manual de procedimientos", "Funciones típicas de cada cargo en una empresa de produce y 17 procedimientos base para adaptar."],
+  ["auditoria", "Preparación de auditoría", "Lista de lo que pide PrimusGFS y la FDA, con documento, responsable, fecha y porcentaje de avance."],
   ["productos", "Productos y calidad", "Temperatura, humedad, vida útil, etileno y cuidados de cada producto, con fuentes (FDA, UC Davis, USDA, PrimusGFS)."],
   ["indicadores", "Indicadores", "Fórmula, fuente, línea base y valores. Si falta un dato se muestra “Sin datos”."],
   ["incidentes", "Reclamos y créditos", "Incidentes con reclamos y créditos separados, sin duplicar pérdidas."],
@@ -400,6 +401,56 @@ function prodNoteForm(pid) {
 }
 
 
+
+/* ---------- preparación de auditoría ---------- */
+const auRec = itemId => get("au-" + itemId);
+const auStatus = itemId => (auRec(itemId) || {}).status || "Pendiente";
+function auProgress(items) { const app = items.filter(i => auStatus(i.id) !== "No aplica"); const done = app.filter(i => auStatus(i.id) === "Listo").length; return { done, total: app.length, pct: app.length ? Math.round(done * 100 / app.length) : 0 }; }
+const auPill = s => `<span class="pill ${s === "Listo" ? "g" : s === "En proceso" ? "y" : s === "No aplica" ? "" : "r"}">${esc(s)}</span>`;
+const auInfo = () => get("au-info") || { id: "au-info", kind: "auditinfo", date: "", certifier: "", scope: "", previous: "", notes: "" };
+VIEWS.auditoria = () => {
+  const all2 = AU.modules.flatMap(m => m.items); const tot = auProgress(all2); const info = auInfo(); const f = sub.af || "todos";
+  const days = info.date ? diffDays(info.date, today()) : null;
+  const filt = i => f === "todos" || (f === "pendientes" ? ["Pendiente", "En proceso"].includes(auStatus(i.id)) : auStatus(i.id) === "Listo");
+  const tabs = [["todos", "Todos"], ["pendientes", "Por hacer"], ["listos", "Listos"]].map(([k, l]) => `<button data-act="aftab" data-k="${k}" aria-pressed="${f === k}">${l}</button>`).join("");
+  return `<h2>Preparación de auditoría</h2>
+  <div class="card"><div class="row between"><b>Avance general: ${tot.pct}%</b><span class="small muted">${tot.done} de ${tot.total} listos</span></div><div class="bar"><i style="width:${tot.pct}%"></i></div>
+  <p class="small" style="margin-top:8px">${info.date ? `Auditoría: <b>${esc(fmtLong(info.date))}</b>${days >= 0 ? ` · faltan ${days} días` : ""}` : "Fecha de auditoría: sin definir"}${info.certifier ? ` · ${esc(info.certifier)}` : ""}${info.scope ? `<br>Alcance: ${esc(info.scope)}` : ""}</p>
+  <div class="row"><button class="btn sm alt" data-act="auInfo">Datos de la auditoría</button><button class="btn sm alt" data-act="auPrint">Imprimir o PDF</button></div>
+  <p class="muted small">${esc(AU.note)}</p></div>
+  <div class="tabs">${tabs}</div>
+  ${AU.modules.map(m => { const pr = auProgress(m.items); const its = m.items.filter(filt); return `<h2>${esc(m.name)}</h2><div class="row between small muted"><span>${pr.done} de ${pr.total} listos</span><span>${pr.pct}%</span></div><div class="bar"><i style="width:${pr.pct}%"></i></div>` + (its.length ? its.map(i => { const r = auRec(i.id) || {}; const s = auStatus(i.id); const sop = i.sop && LIB.SOPS.find(x => x.id === i.sop);
+    return `<details class="card prod" data-au="${i.id}" ${(sub.ao || new Set()).has(i.id) ? "open" : ""}><summary><b>${esc(i.text)}</b><span class="tags">${auPill(s)}${r.owner ? `<span>${esc(r.owner)}</span>` : ""}${r.due ? `<span>${esc(fmt(r.due))}</span>` : ""}</span></summary>
+    <dl class="kv"><dt>Evidencia que suelen pedir</dt><dd>${esc(i.evidence)}</dd><dt>Nuestro documento</dt><dd>${esc(r.doc || "Sin anotar")}</dd>${r.notes ? `<dt>Notas</dt><dd>${esc(r.notes)}</dd>` : ""}</dl>
+    <div class="row"><button class="btn sm" data-act="auEdit" data-aid="${i.id}">Actualizar</button>${r.taskId && get(r.taskId) && !get(r.taskId).deleted ? '<span class="pill g">Tarea creada</span>' : `<button class="btn sm alt" data-act="auTask" data-aid="${i.id}">Crear tarea</button>`}${sop ? `<button class="btn sm alt" data-act="btab" data-k="manual" data-open="${sop.id}" data-go="biblioteca">Ver ${esc(sop.code)}</button>` : ""}</div></details>`; }).join("") : '<p class="small muted">Nada en este filtro.</p>'); }).join("")}`;
+};
+function auForm(aid) {
+  const it = AU.modules.flatMap(m => m.items).find(x => x.id === aid); const r = auRec(aid) || { id: "au-" + aid, kind: "audit", aid, status: "Pendiente", doc: "", owner: "", due: "", notes: "" };
+  openSheet(`${sheetHead("Requisito de auditoría")}<form data-form="audit" data-id="${r.id}" class="mv" style="gap:10px"><p><b>${esc(it.text)}</b></p><p class="small muted">Evidencia que suelen pedir: ${esc(it.evidence)}</p>
+  <label>Estado<select name="status">${AU.statuses.map(s => `<option ${s === r.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+  <label>Documento o registro que lo respalda<input name="doc" value="${esc(r.doc)}" placeholder="Ej.: Programa de limpieza v2, carpeta Calidad"></label>
+  <label>Responsable<input name="owner" value="${esc(r.owner)}"></label>
+  <label>Fecha límite<input type="date" name="due" value="${esc(r.due)}"></label>
+  <label>Notas (si marcas “No aplica”, escribe por qué)<textarea name="notes" rows="3">${esc(r.notes)}</textarea></label>
+  <p class="small" id="auMsg" style="color:var(--warn)"></p><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function auInfoForm() {
+  const r = auInfo();
+  openSheet(`${sheetHead("Datos de la auditoría")}<form data-form="auditinfo" data-id="au-info" class="mv" style="gap:10px">
+  <label>Fecha de la auditoría<input type="date" name="date" value="${esc(r.date)}"></label>
+  <label>Organismo certificador<input name="certifier" value="${esc(r.certifier)}" placeholder="Por confirmar"></label>
+  <label>Alcance (instalación, productos, módulos)<input name="scope" value="${esc(r.scope)}"></label>
+  <label>Auditoría anterior (fecha, resultado)<input name="previous" value="${esc(r.previous)}" placeholder="Solo con documento que lo respalde"></label>
+  <label>Notas<textarea name="notes" rows="3">${esc(r.notes)}</textarea></label><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function auPrint() {
+  const info = auInfo(); const tot = auProgress(AU.modules.flatMap(m => m.items));
+  openSheet(`${sheetHead("Estado de preparación", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Preparación de auditoría</h2><p class="small">Fecha: ${esc(fmtLong(today()))}${info.date ? ` · Auditoría: ${esc(fmtLong(info.date))}` : ""}${info.certifier ? ` · ${esc(info.certifier)}` : ""}</p><p><b>Avance general: ${tot.pct}%</b> (${tot.done} de ${tot.total} requisitos listos; no se cuentan los marcados “No aplica”).</p><p class="small">${esc(AU.note)}</p>
+  ${AU.modules.map(m => { const pr = auProgress(m.items); return `<h3>${esc(m.name)} · ${pr.pct}%</h3><table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Requisito</th><th align="left">Estado</th><th align="left">Documento</th><th align="left">Responsable</th><th align="left">Fecha</th></tr>${m.items.map(i => { const r = auRec(i.id) || {}; return `<tr style="border-top:1px solid #ccc"><td>${esc(i.text)}</td><td>${esc(auStatus(i.id))}</td><td>${esc(r.doc || "")}</td><td>${esc(r.owner || "")}</td><td>${esc(r.due ? fmt(r.due) : "")}</td></tr>`; }).join("")}</table>`; }).join("")}</div>`);
+}
+
 /* ---------- biblioteca: cargos y manual ---------- */
 const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
 const roleText = r => `Descripción de cargo: ${r.name}\nÁrea: ${r.area}\nReporta a: ${r.reportsTo}\n\nPropósito del puesto\n${r.purpose}\n\nFunciones principales\n${r.duties.map(d => "- " + d).join("\n")}\n\nIndicadores de desempeño\n${r.kpis.map(d => "- " + d).join("\n")}\n\nRequisitos y competencias\n${r.reqs.map(d => "- " + d).join("\n")}\n\nProcedimientos que aplica o supervisa\n${r.sops.map(id => { const x = LIB.SOPS.find(s2 => s2.id === id); return x ? `- ${x.code} ${x.title}` : ""; }).filter(Boolean).join("\n")}\n\nEstado: BORRADOR DE REFERENCIA. Adaptar a Superior, validar con la persona y el área; crear o cambiar puestos requiere aprobación de los socios.`;
@@ -448,6 +499,7 @@ function aiContext() {
   L.push("Riesgos y hallazgos abiertos (no privados):"); all("issue").filter(i => !i.private && i.status !== "Cerrado").slice(0, 20).forEach(i => L.push(`- ${i.title} [${i.nature}${i.isRisk ? ", riesgo " + (i.severity || "") : ""}]`));
   L.push("Indicadores:"); all("kpi").forEach(k => L.push(`- ${k.name}: línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`));
   L.push("Biblioteca de la app: cargos típicos (" + LIB.ROLES.map(r => r.name).join(", ") + ") y procedimientos base (" + LIB.SOPS.map(x => x.code + " " + x.title).join(", ") + ").");
+  { const its = AU.modules.flatMap(m => m.items); const pr = auProgress(its); const info = auInfo(); L.push(`Preparación de auditoría PrimusGFS: ${pr.pct}% listo (${pr.done} de ${pr.total})${info.date ? ", fecha " + info.date : ", fecha sin definir"}${info.certifier ? ", " + info.certifier : ""}. Pendientes: ${its.filter(i => auStatus(i.id) !== "Listo" && auStatus(i.id) !== "No aplica").map(i => i.text + " [" + auStatus(i.id) + "]").join("; ")}`); }
   L.push("Base de productos (referencias públicas de almacenamiento óptimo):"); C.PRODUCTS.forEach(p => { const n = get("pn-" + p.id); L.push(`- ${p.name}: ${p.tempC}; HR ${p.rh}; vida ${p.life}; etileno: ${p.ethylene}${n ? `; estándar interno: ${n.internalTemp || "-"}, vida empacado ${n.packedLife || "por validar"}${n.validated ? " (validado)" : ""}` : ""}`); });
   return L.join("\n");
 }
@@ -833,7 +885,7 @@ document.addEventListener("click", async e => {
   switch (a) {
     case "go": go(b.dataset.view); break;
     case "aiDoc": { const msg = chatLog()[Number(b.dataset.i)]; const q = chatLog()[Number(b.dataset.i) - 1]; const content = msg.content.split("\n").filter(l => !/^\s*PROPUESTA_TAREA:/.test(l)).join("\n").trim(); put({ id: uid("d"), kind: "doc", title: "Borrador: " + ((q && q.content) || "asistente").slice(0, 60), area: "", status: "Borrador", private: false, content }); msg.savedDoc = true; persist(); render(); toast("Guardado como borrador en Documentos."); break; }
-    case "btab": sub.bt = b.dataset.k; if (b.dataset.open) sub.sopOpen = b.dataset.open; render(); if (b.dataset.open) { const d = document.querySelector(`[data-sop="${b.dataset.open}"]`); d && d.scrollIntoView(); } break;
+    case "btab": if (b.dataset.go) view = b.dataset.go; sub.bt = b.dataset.k; if (b.dataset.open) sub.sopOpen = b.dataset.open; render(); if (b.dataset.open) { const d = document.querySelector(`[data-sop="${b.dataset.open}"]`); d && d.scrollIntoView(); } break;
     case "roleDoc": { const r = LIB.ROLES.find(x => x.id === b.dataset.rid); const d = put({ id: uid("d"), kind: "doc", title: "Descripción de cargo: " + r.name, area: r.area, status: "Borrador", private: false, content: roleText(r) }); docForm(d); toast("Borrador creado en Documentos."); break; }
     case "roleProp": { const r = LIB.ROLES.find(x => x.id === b.dataset.rid); put({ id: uid("h"), kind: "person", name: "Por asignar", role: r.name, area: r.area, reportsToId: "", vacancy: false, status: "Propuesta", duties: r.duties.join("\n") }); toast("Puesto añadido a la propuesta. Elige a quién reporta en Estructura."); break; }
     case "sopDoc": { const x = LIB.SOPS.find(y => y.id === b.dataset.sid); const d = put({ id: uid("d"), kind: "doc", title: x.code + " " + x.title, area: x.area, status: "Borrador", private: false, content: sopText(x) }); docForm(d); toast("Procedimiento copiado a Documentos."); break; }
@@ -841,6 +893,11 @@ document.addEventListener("click", async e => {
     case "manualPrint": openSheet(`${sheetHead("Manual de procedimientos", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Manual de procedimientos · Superior Herbs</h2><p class="small">Borrador de referencia para adaptar y validar. ${esc(fmtLong(today()))}</p><h3>Índice</h3><ol>${LIB.SOPS.map(x => `<li>${esc(x.code + " " + x.title)}</li>`).join("")}</ol>${LIB.SOPS.map(x => `<h3>${esc(x.code + " · " + x.title)}</h3><p class="small">Área: ${esc(x.area)} · Responsable: ${esc(x.owner)}</p><p><b>Objetivo:</b> ${esc(x.objective)}</p><ol>${x.steps.map(s2 => `<li>${esc(s2)}</li>`).join("")}</ol><p><b>Límites:</b> ${esc(x.limits)}</p><p><b>Registros:</b> ${esc(x.records.join("; "))}</p><p><b>Acciones correctivas:</b> ${esc(x.corrective)}</p>`).join("")}</div>`); break;
     case "roleFill": { const f = b.closest("form"); const r = LIB.ROLES.find(x => x.id === f.catRole.value); if (!r) break; if (!f.role.value) f.role.value = r.name; f.duties.value = r.duties.join("\n"); toast("Funciones copiadas. Ajústalas a la persona."); break; }
     case "ptab": sub.pt = b.dataset.k; render(); break;
+    case "aftab": sub.af = b.dataset.k; render(); break;
+    case "auEdit": auForm(b.dataset.aid); break;
+    case "auInfo": auInfoForm(); break;
+    case "auPrint": auPrint(); break;
+    case "auTask": { const it = AU.modules.flatMap(m => m.items).find(x => x.id === b.dataset.aid); const r = auRec(it.id) || { id: "au-" + it.id, kind: "audit", aid: it.id, status: "Pendiente", doc: "", owner: "", due: "", notes: "" }; const t = put(newTask({ title: "Auditoría: " + it.text, area: "Calidad e inocuidad", priority: "Alta", due: r.due || "", closeCriteria: "Evidencia lista y archivada: " + it.evidence, next: "Revisar qué existe hoy y qué falta" })); r.taskId = t.id; if (r.status === "Pendiente") r.status = "En proceso"; put(r); toast("Tarea creada en Calidad e inocuidad."); render(); break; }
     case "editProdNote": prodNoteForm(b.dataset.pid); break;
     case "prodTask": { const p = C.PRODUCTS.find(x => x.id === b.dataset.pid); put(newTask({ title: "Prueba de vida útil: " + p.name, area: "Calidad e inocuidad", priority: "Media", closeCriteria: "Informe con días de vida útil por empaque y temperatura, aprobado por calidad", next: "Definir lotes, empaque, temperatura y criterios de evaluación diaria", steps: ["Definir lotes, empaque y temperatura de la prueba", "Evaluar a diario color, aroma, hojas amarillas, pudrición y pérdida de agua", "Registrar el día en que deja de ser vendible", "Comparar con la referencia y proponer el estándar interno"].map(t => ({ t, done: false })) })); toast("Tarea creada en Calidad e inocuidad."); break; }
     case "aiClear": S.settings.chat = []; persist(); render(); break;
@@ -915,7 +972,7 @@ document.addEventListener("change", e => {
   const fil = el.closest("[data-filter]"); if (fil) { const f = sub[fil.dataset.filter]; f[el.name] = el.value; if (el.name !== "q") render(); }
 });
 document.addEventListener("input", e => { const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
-document.addEventListener("toggle", e => { const d = e.target; if (d.dataset && d.dataset.pid && d.tagName === "DETAILS") { sub.op ||= new Set(); d.open ? sub.op.add(d.dataset.pid) : sub.op.delete(d.dataset.pid); } }, true);
+document.addEventListener("toggle", e => { const d = e.target; if (d.dataset && d.dataset.pid && d.tagName === "DETAILS") { sub.op ||= new Set(); d.open ? sub.op.add(d.dataset.pid) : sub.op.delete(d.dataset.pid); } if (d.dataset && d.dataset.au && d.tagName === "DETAILS") { sub.ao ||= new Set(); d.open ? sub.ao.add(d.dataset.au) : sub.ao.delete(d.dataset.au); } }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
 
 function formFields(f, names) { const o = {}; names.forEach(n => { if (f.elements[n]) o[n] = f.elements[n].type === "checkbox" ? f.elements[n].checked : f.elements[n].value.trim(); }); return o; }
@@ -954,6 +1011,8 @@ document.addEventListener("submit", async e => {
   else if (k === "incident") { Object.assign(rec, formFields(f, ["title", "date", "customer", "product", "cause", "area", "status"])); put(rec); }
   else if (k === "opp") { Object.assign(rec, formFields(f, ["name", "type", "party", "status", "margin", "capacity", "quality", "reliability", "nextAction", "nextDate", "notes"])); put(rec); }
   else if (k === "person") { Object.assign(rec, formFields(f, ["name", "role", "area", "reportsToId", "status", "vacancy", "duties"])); if (rec.reportsToId === rec.id) rec.reportsToId = ""; put(rec); }
+  else if (k === "audit") { const o = formFields(f, ["status", "doc", "owner", "due", "notes"]); if (o.status === "No aplica" && !o.notes) { $("#auMsg").textContent = "Escribe por qué no aplica: el auditor lo va a preguntar."; f.notes.focus(); return; } Object.assign(rec, o); put(rec); }
+  else if (k === "auditinfo") { Object.assign(rec, formFields(f, ["date", "certifier", "scope", "previous", "notes"])); put(rec); }
   else if (k === "prodnote") { Object.assign(rec, formFields(f, ["internalTemp", "packedLife", "notes", "validated"])); put(rec); }
   else if (k === "doc") { Object.assign(rec, formFields(f, ["title", "area", "status", "private", "content"])); put(rec); }
   closeSheet(); toast("Guardado."); render();
