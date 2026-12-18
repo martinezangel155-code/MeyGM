@@ -79,7 +79,7 @@ th,td{text-align:start;border-bottom:1px solid var(--line);padding:6px 4px;verti
 .report h2{font-size:20px}.report h3{margin-top:14px}
 .empty{color:var(--mute);font-size:14px;padding:6px 0}
 .mv{display:flex;flex-direction:column;gap:2px}
-.mv button{width:32px;height:28px;border-radius:6px;border:1px solid var(--line);background:var(--bg);padding:0;font-size:13px}
+.item>.mv button{width:32px;height:28px;border-radius:6px;border:1px solid var(--line);background:var(--bg);padding:0;font-size:13px}
 @media print{
   body{padding:0;background:#fff}
   header.top,nav.bottom,#banner,.noprint,.toast{display:none!important}

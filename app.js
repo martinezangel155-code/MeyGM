@@ -186,7 +186,7 @@ function captureCard() {
   <textarea name="text" rows="2" placeholder="Nota de pasillo: qué viste o qué te dijeron" aria-label="Nota rápida" required></textarea>
   <div class="row"><select name="as" aria-label="Guardar como" style="flex:1">${opt([["Tarea","Tarea"],["Seguimiento","Seguimiento"],["Hallazgo","Preocupación o hallazgo"]], "Tarea")}</select>
   <select name="area" aria-label="Área" style="flex:1">${opt(["", ...C.AREAS].map(a => [a, a || "Área (opcional)"]), "")}</select>
-  <button class="btn" type="submit">Guardar</button></div></form></div>`;
+</div><button class="btn" type="submit" style="width:100%">Guardar</button></form></div>`;
 }
 function approvalRow(a) {
   const late = a.status === "Pendiente" && a.followUp && a.followUp < today();
@@ -621,7 +621,7 @@ function personForm(p) {
    <label class="row" style="color:var(--ink)"><input type="checkbox" name="vacancy" ${p.vacancy ? "checked" : ""}> Es una vacante (puesto por cubrir)</label></div>
    ${p.reportsTo && !p.reportsToId ? `<p class="small muted">Anotado antes: reporta a “${esc(p.reportsTo)}”. Elige a la persona en la lista.</p>` : ""}
    <p class="small muted">Si cambias el estado entre Actual y Propuesta, vuelve a elegir a quién reporta.</p>
-   <div class="row"><select name="catRole" aria-label="Cargo del catálogo" style="flex:1">${opt([["", "Tomar funciones de un cargo típico…"], ...LIB.ROLES.map(r => [r.id, r.name])], "")}</select><button class="btn sm alt" type="button" data-act="roleFill">Copiar funciones</button></div>
+   <div class="row"><select name="catRole" aria-label="Cargo del catálogo" style="flex:1">${opt([["", "Tomar funciones de un cargo típico…"], ...LIB.ROLES.map(r => [r.id, r.name])], "")}</select></div><button class="btn sm alt" type="button" data-act="roleFill">Copiar funciones del cargo</button>
    <label>Responsabilidades (una por línea)<textarea name="duties" rows="4">${esc(p.duties)}</textarea></label>
    <div class="row"><button class="btn" type="submit">Guardar</button>${p.createdAt ? `<button class="btn alt sm" type="button" data-act="personDoc" data-id="${p.id}">Crear descripción de cargo</button>${p.vacancy ? `<button class="btn alt sm" type="button" data-act="startHiring" data-id="${p.id}">Iniciar contratación</button>` : ""}<button class="btn warn sm" type="button" data-act="deleteRec" data-id="${p.id}">Eliminar</button>` : ""}</div>
   </form>`);
