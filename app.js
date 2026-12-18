@@ -19,7 +19,7 @@ const isoD = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.ge
 const today = () => isoD(new Date());
 const parseD = s => { if (!s) return null; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return isoD(d); };
-const addMonths = (s, n) => { const d = parseD(s); d.setMonth(d.getMonth() + n); return isoD(d); };
+const addMonths = (s, n) => { if (!s) return ""; const d = parseD(s); d.setMonth(d.getMonth() + Number(n)); return isoD(d); };
 const diffDays = (a, b) => Math.round((parseD(a) - parseD(b)) / 864e5);
 const fmt = s => { const d = parseD(s); return d ? d.toLocaleDateString("es-US", { day: "numeric", month: "short" }) : "sin fecha"; };
 const fmtLong = s => { const d = parseD(s); return d ? d.toLocaleDateString("es-US", { day: "numeric", month: "long", year: "numeric" }) : ""; };
@@ -119,7 +119,7 @@ function completeTask(t, evidence) {
 let view = "hoy", sub = {};
 function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 function render() {
-  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["buscar","registros","auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["flota","conductores","lotes","buscar","registros","auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
   banner();
   const fn = VIEWS[view] || VIEWS.hoy;
   $("#view").innerHTML = fn();
@@ -175,7 +175,7 @@ VIEWS.hoy = () => {
   <div class="row between"><h2>Mis 3 prioridades de hoy</h2><div class="row"><button class="btn sm" data-act="whereStart">¿Por dónde empiezo?</button><button class="btn sm alt" data-act="go" data-view="asistente">Asistente</button></div></div>
   <div class="card">${prHtml || '<div class="empty">No hay tareas abiertas para priorizar.</div>'}</div>
   ${captureCard()}
-  ${(() => { const al = regAlerts(); return al.length ? `<div class="card hl"><h3>Registros</h3><ul class="list-plain">${al.map(x => `<li>${x}</li>`).join("")}</ul><button class="btn sm" data-act="go" data-view="registros">Ir a Registros</button></div>` : ""; })()}
+  ${(() => { const al = [...regAlerts(), ...trAlerts()]; return al.length ? `<div class="card hl"><h3>Alertas</h3><ul class="list-plain">${al.map(x => `<li>${x}</li>`).join("")}</ul><div class="row"><button class="btn sm" data-act="go" data-view="registros">Registros</button>${trucks().length || drivers().length ? '<button class="btn sm alt" data-act="go" data-view="flota">Camiones</button><button class="btn sm alt" data-act="go" data-view="conductores">Conductores</button>' : ""}</div></div>` : ""; })()}
   ${section("Vencimientos", dueList.map(t => taskRow(t)).join(""), "Nada más vence hoy.")}
   ${section("Bloqueos", blocked.map(t => taskRow(t)).join(""), "Sin bloqueos.")}
   ${section("Seguimientos", follow.map(t => taskRow(t)).join(""), "Sin seguimientos para hoy.")}
@@ -555,6 +555,9 @@ function quickSheet() {
     ["🌡️", "Registrar temperatura", rooms().length ? 'data-act="tempNew"' : 'data-act="qGo" data-view="registros" data-rt="temp"'],
     ["✅", "Recorrido de inocuidad", 'data-act="inspNew" data-tpl="bpm"'],
     ["🦺", "Recorrido de seguridad", 'data-act="inspNew" data-tpl="seg"'],
+    ["🚚", "Inspección de camión", trucks().length ? 'data-act="tinspNew"' : 'data-act="qGo" data-view="flota"'],
+    ["📥", "Recepción de lote", 'data-act="lotInNew"'],
+    ["📤", "Despacho de lote", 'data-act="lotOutNew"'],
     ["📝", "Nueva tarea", 'data-act="newTask"'],
     ["🎓", "Registrar capacitación", 'data-act="capNew"'],
     ["⚠️", "Reclamo de cliente", 'data-act="newIncident"'],
@@ -584,6 +587,10 @@ function searchHtml(q) {
   add("Riesgos y hallazgos", all("issue").filter(i => hit(i.title, i.nextStep, i.area)).map(i => row(`data-act="editIssue" data-id="${i.id}"`, i.title, i.status)));
   add("Reclamos y créditos", all("incident").filter(i => hit(i.title, i.customer, i.product, i.cause)).map(i => row(`data-act="editIncident" data-id="${i.id}"`, i.title, `${i.customer || ""} ${i.product || ""}`)));
   add("Oportunidades", all("opp").filter(o => hit(o.name, o.party, o.notes)).map(o => row(`data-act="editOpp" data-id="${o.id}"`, o.name, o.status)));
+  add("Camiones", trucks().filter(x => hit(x.unit, x.plate, x.model, x.notes)).map(x => row(`data-act="truckEdit" data-id="${x.id}"`, x.unit + (x.plate ? " · " + x.plate : ""), x.status || "Activo")));
+  add("Conductores", drivers().filter(x => hit(x.name, x.licClass, x.notes)).map(x => row(`data-act="drvFile" data-id="${x.id}"`, x.name, `${x.status}${x.cdl ? " · CDL" : ""}`)));
+  add("Lotes recibidos", lotIns().filter(x => hit(x.tlc, x.product, x.source, x.doc)).map(x => row(`data-act="lotInEdit" data-id="${x.id}"`, `${x.tlc} · ${x.product}`, `${fmtY(x.date)} · de ${x.source}`)));
+  add("Despachos", lotOuts().filter(x => hit(x.tlc, x.product, x.customer, x.doc)).map(x => row(`data-act="lotOutEdit" data-id="${x.id}"`, `${x.customer} · ${x.product}`, `${fmtY(x.date)} · ${x.tlc}`)));
   add("Cámaras", rooms().filter(r => hit(r.name)).map(r => row(`data-act="roomEdit" data-id="${r.id}"`, r.name, rangeTxt(r))));
   add("Recorridos", all("insp").filter(x => hit(x.name, x.by, x.answers.map(a => a.note).join(" "))).map(x => row(`data-act="inspView" data-id="${x.id}"`, x.name, `${fmtY(x.date)} · ${x.score}%`)));
   return G.length ? G.join("") : '<div class="empty">No encontré nada con esas palabras.</div>';
@@ -592,11 +599,190 @@ VIEWS.buscar = () => `<h2>Buscar</h2><div class="card"><input id="searchQ" type=
 const MAS_GROUPS = [
   ["Asistente", [["asistente", "🤖", "Asistente (IA)", "Pregúntale, pídele borradores e ideas"], ["buscar", "🔍", "Buscar", "Encuentra cualquier cosa en la app"]]],
   ["Calidad e inocuidad", [["registros", "🌡️", "Registros", "Temperaturas, recorridos y capacitaciones"], ["auditoria", "✅", "Auditoría", "PrimusGFS, FDA y OSHA con avance"], ["productos", "🌿", "Productos y calidad", "Temperatura y vida útil por producto"], ["biblioteca", "📘", "Cargos y manual", "Funciones y 17 procedimientos"]]],
+  ["Logística y transporte", [["flota", "🚚", "Camiones", "Inspecciones, mantenimiento y vencimientos"], ["conductores", "🪪", "Conductores", "Contratación y expediente DOT"], ["lotes", "📦", "Trazabilidad por lote", "Recepción, despacho y simulacro de retiro"]]],
   ["Gente y estructura", [["estructura", "🏢", "Estructura", "Organigrama actual y propuesto"], ["capacitaciones", "🎓", "Capacitaciones", "Quién tiene qué y cuándo vence"]]],
   ["Negocio", [["indicadores", "📊", "Indicadores", "Fórmula, fuente y valores"], ["incidentes", "⚠️", "Reclamos y créditos", "Incidentes de clientes"], ["oportunidades", "💡", "Oportunidades", "Comerciales y de abastecimiento"]]],
   ["Reportes y documentos", [["informes", "📄", "Informes", "Semanal y día 30, sin notas privadas"], ["documentos", "📁", "Documentos y plantillas", "Borradores y plantillas"]]],
   ["Configuración", [["datos", "⚙️", "Datos y respaldo", "Respaldo, sincronización y cuenta"]]]
 ];
+
+/* ---------- transporte: camiones, conductores ---------- */
+const TR = window.SH_TR || { truckCheck: [], driverItems: [], maintTypes: [], units: [], docTypes: [] };
+const trucks = () => all("truck").sort((a, b) => (a.unit || "").localeCompare(b.unit || ""));
+const drivers = () => all("driver").sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+const dueTag = (label, d) => { if (!d) return ""; const td = today(); const c = d < td ? "r" : d <= addDays(td, 30) ? "y" : "g"; return `<span class="pill ${c}">${esc(label)} ${d < td ? "venció" : "vence"} ${esc(fmtY(d))}</span>`; };
+function truckDues(t) { return [["Registro", t.regExp], ["Seguro", t.insExp], ["Inspección anual", addMonths(t.annualInsp, 12)], ["Mantenimiento", t.nextPm]].filter(x => x[1]); }
+function driverDues(d) { const o = [["Licencia", d.licExp], ["Certificado médico", d.medExp], ["MVR anual", addMonths(d.mvrDate, 12)], ["Revisión anual", addMonths(d.reviewDate, 12)]]; if (d.cdl) o.push(["Consulta anual Clearinghouse", addMonths(d.chqDate, 12)]); return o.filter(x => x[1]); }
+const drvItems = d => TR.driverItems.filter(i => !i.cdl || d.cdl);
+const drvDone = d => drvItems(d).filter(i => ((d.items || {})[i.id] || {}).done).length;
+function trAlerts() {
+  const td = today(), lim = addDays(td, 30), out = [];
+  trucks().forEach(t => { if (t.status === "Fuera de servicio") out.push(`Camión ${esc(t.unit)} fuera de servicio`); else if (t.status === "Con defectos") out.push(`Camión ${esc(t.unit)} con defectos por reparar`); truckDues(t).forEach(([l, d]) => { if (d <= lim) out.push(`Camión ${esc(t.unit)}: ${esc(l)} ${d < td ? "vencido" : "vence " + esc(fmtY(d))}`); }); });
+  drivers().filter(d => d.status === "Activo").forEach(d => { driverDues(d).forEach(([l, x]) => { if (x <= lim) out.push(`${esc(d.name)}: ${esc(l)} ${x < td ? "vencido" : "vence " + esc(fmtY(x))}`); }); const n = drvItems(d).length - drvDone(d); if (n) out.push(`${esc(d.name)}: ${n} documento${n > 1 ? "s" : ""} del expediente pendiente${n > 1 ? "s" : ""}`); });
+  return out;
+}
+VIEWS.flota = () => {
+  const tab = sub.ft || "camiones";
+  const tabs = [["camiones", "Camiones"], ["insp", "Inspecciones"], ["mant", "Mantenimiento"]].map(([k, l]) => `<button data-act="ftab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  const ts = trucks(); let body;
+  if (tab === "camiones") body = `<div class="row"><button class="btn sm" data-act="truckNew">Agregar camión</button>${ts.length ? '<button class="btn sm alt" data-act="tinspNew">Inspección de camión</button>' : ""}</div>` + (ts.length ? ts.map(t => { const li = all("tinsp").filter(x => x.truckId === t.id).sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt))[0];
+    return `<div class="card"><div class="row between"><b>${esc(t.unit)}${t.plate ? " · " + esc(t.plate) : ""}</b><span class="pill ${t.status === "Fuera de servicio" ? "r" : t.status === "Con defectos" ? "y" : "g"}">${esc(t.status || "Activo")}</span></div>
+    <p class="small muted">${esc([t.model, t.gvwr ? t.gvwr + " lb GVWR" : "", t.reefer ? "Refrigerado" : ""].filter(Boolean).join(" · "))}</p>
+    <div class="tags">${truckDues(t).map(([l, d]) => dueTag(l, d)).join("")}</div>
+    <p class="small">${li ? `Última inspección: ${esc(fmtY(li.date))} (${esc(li.type)})${li.defects ? ` · <b>${li.defects} defecto${li.defects > 1 ? "s" : ""}</b>` : " · sin defectos"}` : '<span class="muted">Sin inspecciones</span>'}</p>
+    <div class="row"><button class="btn sm" data-act="tinspNew" data-truck="${t.id}">Inspeccionar</button><button class="btn sm alt" data-act="maintNew" data-truck="${t.id}">Mantenimiento</button><button class="btn sm alt" data-act="truckEdit" data-id="${t.id}">Editar</button></div></div>`; }).join("") : '<div class="empty">Agrega cada camión con sus fechas de registro, seguro e inspección anual. La app te avisa 30 días antes de que venzan.</div>');
+  else if (tab === "insp") { const xs = all("tinsp").sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+    body = `<div class="row"><button class="btn sm" data-act="tinspNew" ${ts.length ? "" : "disabled"}>Nueva inspección</button></div>` + (xs.length ? `<div class="card">${xs.slice(0, 40).map(x => { const t = get(x.truckId); return `<div class="item"><div class="body"><button class="t" data-act="tinspView" data-id="${x.id}">${esc(t ? t.unit : "Camión borrado")} · ${esc(x.type)}</button><div class="tags"><span>${esc(fmtY(x.date))} ${esc(x.time || "")}</span>${x.driver ? `<span>${esc(x.driver)}</span>` : ""}${x.defects ? `<span class="pill r">${x.defects} defecto${x.defects > 1 ? "s" : ""}</span>` : '<span class="pill g">Sin defectos</span>'}${x.boxC !== "" && x.boxC != null ? `<span>Caja ${fmtT(x.boxC)}</span>` : ""}</div></div></div>`; }).join("")}</div>` : '<div class="empty">Aún no hay inspecciones.</div>'); }
+  else { const ms = all("maint").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    body = `<div class="row"><button class="btn sm" data-act="maintNew" ${ts.length ? "" : "disabled"}>Registrar mantenimiento</button>${ms.length ? '<button class="btn sm alt" data-act="maintPrint">Imprimir o PDF</button>' : ""}</div>` + (ms.length ? `<div class="card">${ms.map(m => { const t = get(m.truckId); return `<div class="item"><div class="body"><button class="t" data-act="maintEdit" data-id="${m.id}">${esc(t ? t.unit : "Camión borrado")} · ${esc(m.type)}</button><div class="small muted">${esc(fmtY(m.date))}${m.odo ? " · " + esc(m.odo) + " mi" : ""}${m.vendor ? " · " + esc(m.vendor) : ""}</div>${m.desc ? `<div class="small">${esc(m.desc)}</div>` : ""}</div></div>`; }).join("")}</div>` : '<div class="empty">Aún no hay mantenimientos registrados. La FMCSA pide guardar estos registros mientras el camión esté en la empresa y 18 meses después.</div>'); }
+  return `<h2>Camiones</h2><div class="tabs">${tabs}</div>${body}<div class="card"><p class="muted small">${esc(TR.fleetNote)}</p></div>`;
+};
+function truckForm(t) {
+  t = t || { id: uid("tk"), kind: "truck", unit: "", plate: "", model: "", vin6: "", gvwr: "", reefer: true, regExp: "", insExp: "", annualInsp: "", nextPm: "", status: "Activo", notes: "" };
+  openSheet(`${sheetHead(t.unit ? "Camión " + t.unit : "Agregar camión")}<form data-form="truck" data-id="${t.id}" class="mv" style="gap:10px">
+  <div class="row"><label style="flex:1">Número de unidad<input name="unit" value="${esc(t.unit)}" required placeholder="Ej.: T-01"></label><label style="flex:1">Placa<input name="plate" value="${esc(t.plate)}"></label></div>
+  <label>Año, marca y modelo<input name="model" value="${esc(t.model)}"></label>
+  <div class="row"><label style="flex:1">Últimos 6 del VIN<input name="vin6" value="${esc(t.vin6)}" maxlength="6"></label><label style="flex:1">GVWR (lb)<input name="gvwr" type="number" inputmode="numeric" value="${esc(t.gvwr)}"></label></div>
+  <label class="row" style="color:var(--ink)"><input type="checkbox" name="reefer" ${t.reefer ? "checked" : ""}> Caja refrigerada</label>
+  <div class="row"><label style="flex:1">Registro vence<input type="date" name="regExp" value="${esc(t.regExp)}"></label><label style="flex:1">Seguro vence<input type="date" name="insExp" value="${esc(t.insExp)}"></label></div>
+  <div class="row"><label style="flex:1">Última inspección anual DOT<input type="date" name="annualInsp" value="${esc(t.annualInsp)}"></label><label style="flex:1">Próximo mantenimiento<input type="date" name="nextPm" value="${esc(t.nextPm)}"></label></div>
+  <label>Estado<select name="status">${["Activo", "Con defectos", "Fuera de servicio", "Vendido o retirado"].map(s => `<option ${s === t.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
+  <label>Notas<textarea name="notes" rows="2">${esc(t.notes)}</textarea></label><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = t;
+}
+function tinspForm(truckId) {
+  const ts = trucks().filter(t => t.status !== "Vendido o retirado"); const r = { id: uid("ti"), kind: "tinsp", truckId: truckId || (ts[0] && ts[0].id), date: today(), time: nowHM(), type: "Antes del viaje", driver: "", odo: "", boxC: "", answers: [], defects: 0 };
+  openSheet(`${sheetHead("Inspección de camión")}<form data-form="tinsp" data-id="${r.id}" class="mv" style="gap:10px">
+  <label>Camión<select name="truckId">${ts.map(t => `<option value="${t.id}" ${t.id === r.truckId ? "selected" : ""}>${esc(t.unit)}${t.plate ? " · " + esc(t.plate) : ""}</option>`).join("")}</select></label>
+  <div class="yn">${["Antes del viaje", "Después del viaje"].map((v, i) => `<label><input type="radio" name="type" value="${v}" ${i ? "" : "checked"}><span>${v}</span></label>`).join("")}</div>
+  <div class="row"><label style="flex:1">Conductor<input name="driver" list="drvList" value="${esc(S.settings.lastDriver || "")}"></label><label style="flex:1">Millaje<input name="odo" type="number" inputmode="numeric"></label></div><datalist id="drvList">${drivers().map(d => `<option value="${esc(d.name)}">`).join("")}</datalist>
+  <div class="row"><label style="flex:2">Temperatura de la caja<input name="box" type="number" step="0.1" inputmode="decimal"></label><label style="flex:1">Unidad<select name="unit"><option value="F">°F</option><option value="C">°C</option></select></label></div>
+  ${TR.truckCheck.map((q, i) => `<div class="card" style="margin:0"><p style="margin:0 0 6px">${i + 1}. ${esc(q.t)}${q.crit ? ' <span class="small muted">(seguridad)</span>' : ""}</p><div class="yn">${["Bien", "Defecto", "No aplica"].map(v => `<label><input type="radio" name="q${i}" value="${v}"><span>${v}</span></label>`).join("")}</div><input name="n${i}" placeholder="Nota (obligatoria si hay defecto)" aria-label="Nota"></div>`).join("")}
+  <p class="small" id="tiMsg" style="color:var(--warn)"></p><button class="btn" type="submit">Guardar inspección</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function tinspView(x) {
+  const t = get(x.truckId);
+  openSheet(`${sheetHead("Inspección de camión", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Inspección de camión ${esc(t ? t.unit : "")}</h2><p class="small">${esc(x.type)} · ${esc(fmtLong(x.date))} ${esc(x.time || "")}${x.driver ? " · Conductor: " + esc(x.driver) : ""}${x.odo ? " · Millaje: " + esc(x.odo) : ""}${x.boxC !== "" && x.boxC != null ? " · Caja: " + fmtT(x.boxC) : ""}</p>
+  <table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Punto</th><th align="left">Resultado</th><th align="left">Nota</th></tr>${x.answers.map(a => `<tr style="border-top:1px solid #ccc"><td>${esc(a.q)}</td><td>${esc(a.a)}</td><td>${esc(a.note || "")}</td></tr>`).join("")}</table>
+  <p class="small">${x.defects ? "Hay defectos: la reparación debe quedar certificada antes del siguiente viaje (49 CFR 396.11)." : "Sin defectos."}</p><p class="small">Firma del conductor: ____________  Reparación certificada por: ____________  Fecha: ______</p></div>`);
+}
+function maintForm(m, truckId) {
+  m = m || { id: uid("mt"), kind: "maint", truckId: truckId || (trucks()[0] || {}).id, date: today(), type: TR.maintTypes[0], odo: "", vendor: "", cost: "", desc: "", nextDate: "" };
+  openSheet(`${sheetHead("Mantenimiento")}<form data-form="maint" data-id="${m.id}" class="mv" style="gap:10px">
+  <label>Camión<select name="truckId">${trucks().map(t => `<option value="${t.id}" ${t.id === m.truckId ? "selected" : ""}>${esc(t.unit)}</option>`).join("")}</select></label>
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${esc(m.date)}"></label><label style="flex:1">Tipo<select name="type">${TR.maintTypes.map(s => `<option ${s === m.type ? "selected" : ""}>${s}</option>`).join("")}</select></label></div>
+  <div class="row"><label style="flex:1">Millaje<input name="odo" type="number" inputmode="numeric" value="${esc(m.odo)}"></label><label style="flex:1">Costo (USD)<input name="cost" type="number" step="0.01" inputmode="decimal" value="${esc(m.cost)}"></label></div>
+  <label>Taller o proveedor<input name="vendor" value="${esc(m.vendor)}"></label>
+  <label>Qué se hizo<textarea name="desc" rows="3">${esc(m.desc)}</textarea></label>
+  <label>Próximo mantenimiento (fecha)<input type="date" name="nextDate" value="${esc(m.nextDate)}"></label>
+  <label class="row" style="color:var(--ink)"><input type="checkbox" name="fixed"> Esta reparación corrige los defectos: volver a poner el camión como Activo</label>
+  <button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = m;
+}
+function maintReport() {
+  const ms = all("maint").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  openSheet(`${sheetHead("Mantenimiento de la flota", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Registro de mantenimiento</h2><p class="small">Fecha: ${esc(fmtLong(today()))}</p>${trucks().map(t => { const xs = ms.filter(m => m.truckId === t.id); return `<h3>${esc(t.unit)}${t.plate ? " · " + esc(t.plate) : ""}${t.vin6 ? " · VIN …" + esc(t.vin6) : ""}</h3>${xs.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Fecha</th><th align="left">Tipo</th><th align="left">Millaje</th><th align="left">Taller</th><th align="left">Detalle</th></tr>${xs.map(m => `<tr style="border-top:1px solid #ccc"><td>${esc(fmtY(m.date))}</td><td>${esc(m.type)}</td><td>${esc(m.odo || "")}</td><td>${esc(m.vendor || "")}</td><td>${esc(m.desc || "")}</td></tr>`).join("")}</table>` : "<p>Sin registros.</p>"}`; }).join("")}</div>`);
+}
+VIEWS.conductores = () => {
+  const ds = drivers(); const f = sub.df || "Activo";
+  const tabs = [["Activo", "Activos"], ["proceso", "En contratación"], ["Inactivo", "Inactivos"]].map(([k, l]) => `<button data-act="dftab" data-k="${k}" aria-pressed="${f === k}">${l}</button>`).join("");
+  const list = ds.filter(d => f === "proceso" ? ["Candidato", "En proceso"].includes(d.status) : d.status === f);
+  return `<h2>Conductores</h2><div class="row"><button class="btn sm" data-act="drvNew">Nuevo conductor o candidato</button>${ds.length ? '<button class="btn sm alt" data-act="drvPrint">Imprimir o PDF</button>' : ""}</div><div class="tabs">${tabs}</div>
+  ${list.length ? list.map(d => { const tot = drvItems(d).length, dn = drvDone(d), pct = tot ? Math.round(dn * 100 / tot) : 0; return `<div class="card"><div class="row between"><b>${esc(d.name)}</b><span class="pill">${esc(d.status)}${d.cdl ? " · CDL" : ""}</span></div>
+    <div class="row between small muted"><span>Expediente: ${dn} de ${tot}</span><span>${pct}%</span></div><div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="tags" style="margin-top:6px">${driverDues(d).map(([l, x]) => dueTag(l, x)).join("")}</div>
+    <div class="row"><button class="btn sm" data-act="drvFile" data-id="${d.id}">Expediente</button><button class="btn sm alt" data-act="drvEdit" data-id="${d.id}">Datos y fechas</button></div></div>`; }).join("") : '<div class="empty">Nadie en esta lista.</div>'}
+  <div class="card"><p class="muted small">${esc(TR.driverNote)}</p></div>`;
+};
+function drvForm(d) {
+  const isNew = !d; d = d || { id: uid("dr"), kind: "driver", name: "", status: "Candidato", cdl: false, licClass: "", licExp: "", medExp: "", hireDate: "", mvrDate: "", reviewDate: "", chqDate: "", items: {}, notes: "" };
+  openSheet(`${sheetHead(isNew ? "Nuevo conductor o candidato" : d.name)}<form data-form="driver" data-id="${d.id}" class="mv" style="gap:10px">
+  <label>Nombre<input name="name" value="${esc(d.name)}" required></label>
+  <div class="row"><label style="flex:1">Estado<select name="status">${["Candidato", "En proceso", "Activo", "Inactivo"].map(s => `<option ${s === d.status ? "selected" : ""}>${s}</option>`).join("")}</select></label><label style="flex:1">Clase de licencia<input name="licClass" value="${esc(d.licClass)}" placeholder="Ej.: CDL B, E"></label></div>
+  ${isNew ? '<p class="small muted">Conductor nuevo: elige “Candidato” y la app registra la decisión de contratación como pendiente para los socios. Si ya trabaja en la empresa, elige “Activo” y completa su expediente.</p>' : ""}
+  <label class="row" style="color:var(--ink)"><input type="checkbox" name="cdl" ${d.cdl ? "checked" : ""}> Maneja con CDL (activa las pruebas de drogas y alcohol)</label>
+  <div class="row"><label style="flex:1">Licencia vence<input type="date" name="licExp" value="${esc(d.licExp)}"></label><label style="flex:1">Certificado médico vence<input type="date" name="medExp" value="${esc(d.medExp)}"></label></div>
+  <div class="row"><label style="flex:1">Fecha de contratación<input type="date" name="hireDate" value="${esc(d.hireDate)}"></label><label style="flex:1">Último MVR anual<input type="date" name="mvrDate" value="${esc(d.mvrDate)}"></label></div>
+  <div class="row"><label style="flex:1">Última revisión anual<input type="date" name="reviewDate" value="${esc(d.reviewDate)}"></label><label style="flex:1">Última consulta Clearinghouse<input type="date" name="chqDate" value="${esc(d.chqDate)}"></label></div>
+  <label>Notas (sin datos médicos ni números personales)<textarea name="notes" rows="2">${esc(d.notes)}</textarea></label>
+  <p class="small" id="drvMsg" style="color:var(--warn)"></p><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = d;
+}
+function drvFile(d) {
+  const groups = [...new Set(drvItems(d).map(i => i.when))];
+  openSheet(`${sheetHead("Expediente: " + d.name)}<form data-form="drvitems" data-id="${d.id}" class="mv" style="gap:10px"><p class="small muted">Marca cada documento cuando esté en el expediente físico o digital. Anota la fecha y dónde está.</p>
+  ${groups.map(g => `<h3 class="grp">${esc(g)}</h3>` + drvItems(d).filter(i => i.when === g).map(i => { const v = (d.items || {})[i.id] || {}; return `<div class="card" style="margin:0"><label class="row" style="color:var(--ink);align-items:flex-start"><input type="checkbox" name="c_${i.id}" ${v.done ? "checked" : ""}> <span>${esc(i.t)}<br><span class="small muted">${esc(i.ref)}</span></span></label><div class="row"><input type="date" name="d_${i.id}" value="${esc(v.date || "")}" aria-label="Fecha" style="flex:1"><input name="n_${i.id}" value="${esc(v.note || "")}" placeholder="Dónde está" aria-label="Dónde está" style="flex:2"></div></div>`; }).join("")).join("")}
+  <button class="btn" type="submit">Guardar expediente</button></form>`);
+}
+function drvReport() {
+  const td = today();
+  openSheet(`${sheetHead("Conductores", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Expedientes de conductores</h2><p class="small">Fecha: ${esc(fmtLong(td))}</p>${drivers().filter(d => d.status !== "Inactivo").map(d => `<h3>${esc(d.name)} · ${esc(d.status)}${d.cdl ? " · CDL" : ""}</h3><p class="small">${driverDues(d).map(([l, x]) => `${esc(l)}: ${esc(fmtY(x))}${x < td ? " (VENCIDO)" : ""}`).join(" · ") || "Sin fechas registradas"}</p><table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Documento</th><th align="left">Estado</th><th align="left">Fecha</th><th align="left">Dónde está</th></tr>${drvItems(d).map(i => { const v = (d.items || {})[i.id] || {}; return `<tr style="border-top:1px solid #ccc"><td>${esc(i.t)} <span style="color:#666">(${esc(i.ref)})</span></td><td>${v.done ? "En expediente" : "PENDIENTE"}</td><td>${esc(v.date ? fmtY(v.date) : "")}</td><td>${esc(v.note || "")}</td></tr>`; }).join("")}</table>`).join("")}</div>`);
+}
+
+/* ---------- trazabilidad por lote ---------- */
+const lotIns = () => all("lotin").sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+const lotOuts = () => all("lotout").sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+const uniq = xs => [...new Set(xs.filter(Boolean))].sort();
+function newTlc(date) { const d = (date || today()).replace(/-/g, "").slice(2); const n = all("lotin").filter(x => (x.tlc || "").startsWith("SH-" + d)).length + 1; return `SH-${d}-${String(n).padStart(2, "0")}`; }
+VIEWS.lotes = () => {
+  const tab = sub.lt || "rec";
+  const tabs = [["rec", "Recepción"], ["desp", "Despacho"], ["rastrear", "Rastrear y simulacro"]].map(([k, l]) => `<button data-act="ltab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body;
+  if (tab === "rec") { const xs = lotIns(); body = `<div class="row"><button class="btn sm" data-act="lotInNew">Registrar recepción</button>${xs.length ? '<button class="btn sm alt" data-act="lotCsv">Hoja para la FDA (CSV)</button>' : ""}</div>` + (xs.length ? `<div class="card">${xs.slice(0, 40).map(x => `<div class="item"><div class="body"><button class="t" data-act="lotInEdit" data-id="${x.id}">${esc(x.product)} · ${esc(x.qty)} ${esc(x.unit)}</button><div class="tags"><span class="tag">${esc(x.tlc)}</span><span>${esc(fmtY(x.date))}</span><span>${esc(x.source)}</span>${x.tempC !== "" && x.tempC != null ? `<span>${fmtT(x.tempC)}</span>` : ""}${x.ok === false ? '<span class="pill r">Rechazado o con observaciones</span>' : ""}</div></div></div>`).join("")}</div>` : '<div class="empty">Aún no hay recepciones.</div>'); }
+  else if (tab === "desp") { const xs = lotOuts(); body = `<div class="row"><button class="btn sm" data-act="lotOutNew">Registrar despacho</button>${xs.length ? '<button class="btn sm alt" data-act="lotCsv">Hoja para la FDA (CSV)</button>' : ""}</div>` + (xs.length ? `<div class="card">${xs.slice(0, 40).map(x => `<div class="item"><div class="body"><button class="t" data-act="lotOutEdit" data-id="${x.id}">${esc(x.product)} · ${esc(x.qty)} ${esc(x.unit)} → ${esc(x.customer)}</button><div class="tags"><span class="tag">${esc(x.tlc)}</span><span>${esc(fmtY(x.date))}</span>${x.truck ? `<span>${esc(x.truck)}</span>` : ""}${x.doc ? `<span>${esc(x.docType)} ${esc(x.doc)}</span>` : ""}</div></div></div>`).join("")}</div>` : '<div class="empty">Aún no hay despachos.</div>'); }
+  else { const q = sub.lq || ""; const recs = all("recall").sort((a, b) => b.date.localeCompare(a.date));
+    body = `<div class="card"><label>Código de lote o producto<input id="lotQ" list="tlcList" value="${esc(q)}" placeholder="Ej.: SH-261218-01 o cilantro"></label><datalist id="tlcList">${uniq(lotIns().map(x => x.tlc)).map(x => `<option value="${esc(x)}">`).join("")}</datalist>
+    <div class="row"><button class="btn sm" data-act="lotFind">Rastrear</button>${sub.mock ? `<button class="btn sm warn" data-act="mockEnd">Terminar simulacro</button><span class="small">Simulacro en curso desde ${esc(new Date(sub.mock).toLocaleTimeString("es-US", { hour: "2-digit", minute: "2-digit" }))}</span>` : '<button class="btn sm alt" data-act="mockStart">Iniciar simulacro de retiro</button>'}</div></div>
+    <div id="lotRes">${q ? lotTrace(q) : '<p class="small muted">Escribe un código de lote para ver de quién llegó y a qué clientes salió. Para un simulacro, toca “Iniciar simulacro”, rastrea el lote y luego “Terminar”: la app guarda cuánto tardaste y qué porcentaje ubicaste.</p>'}</div>
+    ${recs.length ? section("Simulacros hechos", recs.map(r => `<div class="item"><div class="body"><b>${esc(r.lot)}</b><div class="tags"><span>${esc(fmtY(r.date))}</span><span>${r.minutes} min</span><span class="pill ${r.pct >= 100 ? "g" : "y"}">${r.pct}% ubicado</span></div>${r.notes ? `<div class="small">${esc(r.notes)}</div>` : ""}</div></div>`).join(""), "") : ""}`; }
+  return `<h2>Trazabilidad por lote</h2><div class="tabs">${tabs}</div>${body}<div class="card"><p class="muted small">${esc(TR.lotNote)}</p></div>`;
+};
+function lotMatch(q) { const n = norm(q).trim(); const ins = lotIns().filter(x => norm(x.tlc) === n); if (ins.length) return { ins, outs: lotOuts().filter(x => norm(x.tlc) === n), exact: true }; const ins2 = lotIns().filter(x => norm(x.product).includes(n) || norm(x.tlc).includes(n)); const tl = new Set(ins2.map(x => x.tlc)); return { ins: ins2, outs: lotOuts().filter(x => tl.has(x.tlc) || norm(x.product).includes(n)), exact: false }; }
+function lotTrace(q) {
+  const { ins, outs } = lotMatch(q); if (!ins.length && !outs.length) return '<div class="empty">No encontré ese lote.</div>';
+  const sum = (xs, u) => xs.filter(x => x.unit === u).reduce((a, x) => a + (Number(x.qty) || 0), 0); const units = uniq(ins.map(x => x.unit));
+  return `<h2>De dónde llegó</h2><div class="card">${ins.map(x => `<div class="item"><div class="body"><b>${esc(x.tlc)} · ${esc(x.product)}</b><div class="small">${esc(fmtY(x.date))} · ${esc(x.qty)} ${esc(x.unit)} · de ${esc(x.source)}${x.sourceLoc ? " (" + esc(x.sourceLoc) + ")" : ""} · ${esc(x.docType)} ${esc(x.doc || "")}</div></div></div>`).join("") || '<div class="empty">Sin recepción registrada.</div>'}</div>
+  <h2>A quién salió</h2><div class="card">${outs.map(x => `<div class="item"><div class="body"><b>${esc(x.customer)}</b>${x.customerLoc ? ` <span class="small muted">${esc(x.customerLoc)}</span>` : ""}<div class="small">${esc(fmtY(x.date))} · ${esc(x.qty)} ${esc(x.unit)} · ${esc(x.tlc)} · ${esc(x.docType)} ${esc(x.doc || "")}${x.truck ? " · " + esc(x.truck) : ""}</div></div></div>`).join("") || '<div class="empty">Sin despachos registrados.</div>'}</div>
+  <div class="card">${units.map(u => { const a = sum(ins, u), b = sum(outs, u); return `<p>Recibido: <b>${r1(a)} ${esc(u)}</b> · Despachado: <b>${r1(b)} ${esc(u)}</b>${a ? ` · ${Math.round(b * 100 / a)}% despachado; el resto debería estar en inventario o como merma` : ""}</p>`; }).join("")}<p class="small muted">Clientes a contactar si fuera un retiro real: ${uniq(outs.map(x => x.customer)).map(esc).join(", ") || "ninguno"}. La app no contacta a nadie.</p></div>`;
+}
+function lotInForm(x) {
+  x = x || { id: uid("li"), kind: "lotin", date: today(), product: "", qty: "", unit: "cajas", source: "", sourceLoc: "", tlc: "", tlcSource: "", docType: TR.docTypes[0], doc: "", tempC: "", ok: true, notes: "", loc: "Superior Herbs, Doral FL" };
+  openSheet(`${sheetHead("Recepción de producto")}<form data-form="lotin" data-id="${x.id}" class="mv" style="gap:10px">
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${esc(x.date)}"></label><label style="flex:2">Producto<input name="product" list="prodList" value="${esc(x.product)}" required></label></div>
+  <datalist id="prodList">${C.PRODUCTS.map(p => `<option value="${esc(p.name)}">`).join("")}</datalist>
+  <div class="row"><label style="flex:1">Cantidad<input name="qty" type="number" step="0.01" inputmode="decimal" value="${esc(x.qty)}" required></label><label style="flex:1">Unidad<select name="unit">${TR.units.map(u => `<option ${u === x.unit ? "selected" : ""}>${u}</option>`).join("")}</select></label></div>
+  <label>Proveedor (de quién lo recibimos)<input name="source" list="srcList" value="${esc(x.source)}" required></label><datalist id="srcList">${uniq(lotIns().map(y => y.source)).map(s => `<option value="${esc(s)}">`).join("")}</datalist>
+  <label>Ubicación del proveedor (ciudad, país o dirección)<input name="sourceLoc" value="${esc(x.sourceLoc)}"></label>
+  <label>Código de lote del proveedor<input name="tlc" value="${esc(x.tlc)}" placeholder="Déjalo vacío si no trae: la app asigna uno"></label>
+  <label>Quién asignó el código (empacador o finca)<input name="tlcSource" value="${esc(x.tlcSource)}" placeholder="Nombre y ubicación"></label>
+  <div class="row"><label style="flex:1">Documento<select name="docType">${TR.docTypes.map(s => `<option ${s === x.docType ? "selected" : ""}>${s}</option>`).join("")}</select></label><label style="flex:1">Número<input name="doc" value="${esc(x.doc)}"></label></div>
+  <div class="row"><label style="flex:2">Temperatura al recibir<input name="temp" type="number" step="0.1" inputmode="decimal" value="${x.tempC === "" ? "" : r1(cToF(x.tempC))}"></label><label style="flex:1">Unidad<select name="tunit"><option value="F">°F</option><option value="C">°C</option></select></label></div>
+  <label class="row" style="color:var(--ink)"><input type="checkbox" name="ok" ${x.ok !== false ? "checked" : ""}> Aceptado en la inspección de recepción</label>
+  <label>Notas<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = x;
+}
+function lotOutForm(x) {
+  x = x || { id: uid("lo"), kind: "lotout", date: today(), product: "", qty: "", unit: "cajas", tlc: "", tlcSource: "", customer: "", customerLoc: "", docType: TR.docTypes[0], doc: "", truck: "", driver: "", tempC: "", notes: "", loc: "Superior Herbs, Doral FL" };
+  openSheet(`${sheetHead("Despacho de producto")}<form data-form="lotout" data-id="${x.id}" class="mv" style="gap:10px">
+  <label>Código de lote<input name="tlc" list="tlcList2" value="${esc(x.tlc)}" required data-act="tlcPick"></label><datalist id="tlcList2">${lotIns().slice(0, 200).map(y => `<option value="${esc(y.tlc)}">${esc(y.product)} · ${esc(fmtY(y.date))}</option>`).join("")}</datalist>
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${esc(x.date)}"></label><label style="flex:2">Producto<input name="product" list="prodList" value="${esc(x.product)}" required></label></div>
+  <datalist id="prodList">${C.PRODUCTS.map(p => `<option value="${esc(p.name)}">`).join("")}</datalist>
+  <div class="row"><label style="flex:1">Cantidad<input name="qty" type="number" step="0.01" inputmode="decimal" value="${esc(x.qty)}" required></label><label style="flex:1">Unidad<select name="unit">${TR.units.map(u => `<option ${u === x.unit ? "selected" : ""}>${u}</option>`).join("")}</select></label></div>
+  <label>Cliente (a quién se envía)<input name="customer" list="custList" value="${esc(x.customer)}" required></label><datalist id="custList">${uniq(lotOuts().map(y => y.customer)).map(s => `<option value="${esc(s)}">`).join("")}</datalist>
+  <label>Dirección de entrega<input name="customerLoc" value="${esc(x.customerLoc)}"></label>
+  <div class="row"><label style="flex:1">Documento<select name="docType">${TR.docTypes.map(s => `<option ${s === x.docType ? "selected" : ""}>${s}</option>`).join("")}</select></label><label style="flex:1">Número<input name="doc" value="${esc(x.doc)}"></label></div>
+  <div class="row"><label style="flex:1">Camión<select name="truck"><option value="">—</option>${trucks().map(t => `<option ${t.unit === x.truck ? "selected" : ""}>${esc(t.unit)}</option>`).join("")}</select></label><label style="flex:1">Conductor<input name="driver" list="drvList2" value="${esc(x.driver)}"></label></div><datalist id="drvList2">${drivers().map(d => `<option value="${esc(d.name)}">`).join("")}</datalist>
+  <div class="row"><label style="flex:2">Temperatura al cargar<input name="temp" type="number" step="0.1" inputmode="decimal" value="${x.tempC === "" ? "" : r1(cToF(x.tempC))}"></label><label style="flex:1">Unidad<select name="tunit"><option value="F">°F</option><option value="C">°C</option></select></label></div>
+  <label>Notas<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = x;
+}
+function lotCsv() {
+  const esc2 = v => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+  const head = ["Evento", "Fecha", "Código de lote (TLC)", "Producto", "Cantidad", "Unidad", "Origen inmediato o destino inmediato", "Ubicación origen/destino", "Ubicación de Superior", "Fuente del código de lote", "Tipo de documento", "Número de documento"];
+  const rows = [...lotIns().map(x => ["Recepción", x.date, x.tlc, x.product, x.qty, x.unit, x.source, x.sourceLoc, x.loc, x.tlcSource, x.docType, x.doc]), ...lotOuts().map(x => ["Despacho", x.date, x.tlc, x.product, x.qty, x.unit, x.customer, x.customerLoc, x.loc, x.tlcSource, x.docType, x.doc])].sort((a, b) => a[1].localeCompare(b[1]));
+  download(`superior-herbs-trazabilidad-${today()}.csv`, "\ufeff" + [head, ...rows].map(r => r.map(esc2).join(",")).join("\n"), "text/csv;charset=utf-8");
+}
 
 /* ---------- biblioteca: cargos y manual ---------- */
 const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
@@ -647,6 +833,7 @@ function aiContext() {
   L.push("Indicadores:"); all("kpi").forEach(k => L.push(`- ${k.name}: línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`));
   L.push("Biblioteca de la app: cargos típicos (" + LIB.ROLES.map(r => r.name).join(", ") + ") y procedimientos base (" + LIB.SOPS.map(x => x.code + " " + x.title).join(", ") + ").");
   { const al = regAlerts(); if (al.length) L.push("Alertas de registros: " + al.join("; ").replace(/<[^>]+>/g, "")); const rs = rooms(); if (rs.length) L.push("Cámaras: " + rs.map(r => { const last = readings().find(x => x.roomId === r.id); return `${r.name} (rango ${rangeTxt(r)}; última ${last ? fmtT(last.valueC) + " el " + last.date + (last.out ? " FUERA DE RANGO" : "") : "sin lecturas"})`; }).join("; ")); const ins = all("insp").sort((a, b) => b.date.localeCompare(a.date))[0]; if (ins) L.push(`Último recorrido: ${ins.name} el ${ins.date}, ${ins.score}% cumple.`); }
+  { const ta = trAlerts(); if (ta.length) L.push("Alertas de transporte: " + ta.join("; ").replace(/<[^>]+>/g, "")); if (trucks().length) L.push(`Flota: ${trucks().map(t => t.unit + " (" + (t.status || "Activo") + ")").join(", ")}.`); if (drivers().length) L.push(`Conductores: ${drivers().map(d => d.name + " (" + d.status + (d.cdl ? ", CDL" : "") + ", expediente " + drvDone(d) + "/" + drvItems(d).length + ")").join(", ")}.`); const li = lotIns().length, lo = lotOuts().length; if (li || lo) L.push(`Trazabilidad: ${li} recepciones y ${lo} despachos registrados; ${all("recall").length} simulacros de retiro.`); }
   Object.values(AU.lists).forEach(l => { const its = l.modules.flatMap(m => m.items); const pr = auProgress(its); const info = auInfo(); L.push(`Lista de preparación ${l.title}: ${pr.pct}% listo (${pr.done} de ${pr.total})${l === AU.lists.primus ? (info.date ? ", auditoría el " + info.date : ", fecha de auditoría sin definir") + (info.certifier ? ", " + info.certifier : "") : ""}. Pendientes: ${its.filter(i => auStatus(i.id) !== "Listo" && auStatus(i.id) !== "No aplica").map(i => i.text + " [" + auStatus(i.id) + "]").join("; ")}`); });
   L.push("Base de productos (referencias públicas de almacenamiento óptimo):"); C.PRODUCTS.forEach(p => { const n = get("pn-" + p.id); L.push(`- ${p.name}: ${p.tempC}; HR ${p.rh}; vida ${p.life}; etileno: ${p.ethylene}${n ? `; estándar interno: ${n.internalTemp || "-"}, vida empacado ${n.packedLife || "por validar"}${n.validated ? " (validado)" : ""}` : ""}`); });
   return L.join("\n");
@@ -1045,6 +1232,29 @@ document.addEventListener("click", async e => {
     case "aktab": sub.ak = b.dataset.k; render(); break;
     case "rtab": sub.rt = b.dataset.k; render(); break;
     case "quick": quickSheet(); break;
+    case "ftab": sub.ft = b.dataset.k; render(); break;
+    case "dftab": sub.df = b.dataset.k; render(); break;
+    case "ltab": sub.lt = b.dataset.k; render(); break;
+    case "truckNew": truckForm(); break;
+    case "truckEdit": truckForm(get(id)); break;
+    case "tinspNew": if (!trucks().length) { go("flota"); break; } tinspForm(b.dataset.truck); break;
+    case "tinspView": tinspView(get(id)); break;
+    case "maintNew": maintForm(null, b.dataset.truck); break;
+    case "maintEdit": maintForm(get(id)); break;
+    case "maintPrint": maintReport(); break;
+    case "drvNew": drvForm(); break;
+    case "drvEdit": drvForm(get(id)); break;
+    case "drvFile": drvFile(get(id)); break;
+    case "drvPrint": drvReport(); break;
+    case "lotInNew": lotInForm(); break;
+    case "lotInEdit": lotInForm(get(id)); break;
+    case "lotOutNew": lotOutForm(); break;
+    case "lotOutEdit": lotOutForm(get(id)); break;
+    case "lotCsv": lotCsv(); toast("Hoja descargada. Ábrela en Excel o Numbers."); break;
+    case "lotFind": { const i = $("#lotQ"); sub.lq = i ? i.value.trim() : ""; const r = $("#lotRes"); if (r) r.innerHTML = sub.lq ? lotTrace(sub.lq) : ""; break; }
+    case "mockStart": sub.mock = Date.now(); render(); toast("Simulacro iniciado. Rastrea el lote."); break;
+    case "mockEnd": { const i = $("#lotQ"); const q = i ? i.value.trim() : sub.lq || ""; const mins = Math.max(1, Math.round((Date.now() - sub.mock) / 60000)); const m = lotMatch(q); const sumU = (xs, u) => xs.filter(x => x.unit === u).reduce((a, x) => a + (Number(x.qty) || 0), 0); const u0 = (m.ins[0] || {}).unit; const pct = u0 && sumU(m.ins, u0) ? Math.min(100, Math.round(sumU(m.outs, u0) * 100 / sumU(m.ins, u0))) : "";
+      openSheet(`${sheetHead("Resultado del simulacro")}<form data-form="recall" data-id="${uid("rc")}" class="mv" style="gap:10px"><label>Lote o producto rastreado<input name="lot" value="${esc(q)}" required></label><div class="row"><label style="flex:1">Minutos<input name="minutes" type="number" value="${mins}"></label><label style="flex:1">% ubicado (despachado + inventario)<input name="pct" type="number" min="0" max="100" value="${pct}"></label></div><label>Notas: qué funcionó y qué faltó<textarea name="notes" rows="3"></textarea></label><button class="btn" type="submit">Guardar simulacro</button></form>`); $("#sheetBody form")._draft = { id: $("#sheetBody form").dataset.id, kind: "recall" }; break; }
     case "qGo": closeSheet(); if (b.dataset.rt) sub.rt = b.dataset.rt; go(b.dataset.view); if (b.dataset.view === "buscar") { const i = $("#searchQ"); i && i.focus(); } break;
     case "goProd": sub.pt = "productos"; sub.op ||= new Set(); sub.op.add(b.dataset.pid); go("productos"); { const d = document.querySelector(`[data-pid="${b.dataset.pid}"]`); d && d.scrollIntoView(); } break;
     case "goAudit": sub.ak = b.dataset.k; sub.af = "todos"; sub.ao ||= new Set(); sub.ao.add(b.dataset.aid); go("auditoria"); { const d = document.querySelector(`[data-au="${b.dataset.aid}"]`); d && d.scrollIntoView(); } break;
@@ -1136,7 +1346,7 @@ document.addEventListener("change", e => {
   if (el.dataset.step != null) { const f = el.closest("form"); const t = get(f.dataset.id); if (t) { t.steps[Number(el.dataset.step)].done = el.checked; const nx = t.steps.find(s => !s.done); if (nx) t.next = nx.t; put(t); f.next.value = t.next || ""; render(); } return; }
   const fil = el.closest("[data-filter]"); if (fil) { const f = sub[fil.dataset.filter]; f[el.name] = el.value; if (el.name !== "q") render(); }
 });
-document.addEventListener("input", e => { if (e.target.id === "searchQ") { sub.sq = e.target.value; clearTimeout(window.__sq); window.__sq = setTimeout(() => { const r = $("#searchRes"); if (r) r.innerHTML = searchHtml(sub.sq); }, 150); return; } const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
+document.addEventListener("input", e => { if (e.target.dataset.act === "tlcPick") { const li = lotIns().find(x => x.tlc === e.target.value); const f = e.target.form; if (li && f) { if (!f.product.value) f.product.value = li.product; f.unit.value = li.unit; f._tlcSource = li.tlcSource || li.source; } return; } if (e.target.id === "searchQ") { sub.sq = e.target.value; clearTimeout(window.__sq); window.__sq = setTimeout(() => { const r = $("#searchRes"); if (r) r.innerHTML = searchHtml(sub.sq); }, 150); return; } const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
 document.addEventListener("toggle", e => { const d = e.target; if (d.dataset && d.dataset.pid && d.tagName === "DETAILS") { sub.op ||= new Set(); d.open ? sub.op.add(d.dataset.pid) : sub.op.delete(d.dataset.pid); } if (d.dataset && d.dataset.au && d.tagName === "DETAILS") { sub.ao ||= new Set(); d.open ? sub.ao.add(d.dataset.au) : sub.ao.delete(d.dataset.au); } }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
 
@@ -1189,6 +1399,19 @@ document.addEventListener("submit", async e => {
     const base = { topic, date, months, expires, trainer: f.trainer.value.trim(), evidence: f.evidence.value.trim() }; const people = lines(f.person.value); if (!people.length) return;
     if (get(rec.id)) { Object.assign(rec, base, { person: people.join(", ") }); put(rec); } else people.forEach((p2, i) => put({ ...rec, ...base, id: i ? uid("cp") : rec.id, person: p2 }));
     closeSheet(); toast(people.length > 1 ? `${people.length} capacitaciones registradas.` : "Guardado."); render(); return; }
+  else if (k === "truck") { Object.assign(rec, formFields(f, ["unit", "plate", "model", "vin6", "gvwr", "reefer", "regExp", "insExp", "annualInsp", "nextPm", "status", "notes"])); put(rec); }
+  else if (k === "tinsp") { const ans = []; let crit = false; for (let i = 0; i < TR.truckCheck.length; i++) { const a = (f.querySelector(`input[name=q${i}]:checked`) || {}).value; const note = f[`n${i}`].value.trim(); if (!a) { $("#tiMsg").textContent = `Falta revisar el punto ${i + 1}.`; f.querySelector(`input[name=q${i}]`).focus(); return; } if (a === "Defecto" && !note) { $("#tiMsg").textContent = `Describe el defecto del punto ${i + 1}.`; f[`n${i}`].focus(); return; } if (a === "Defecto" && TR.truckCheck[i].crit) crit = true; ans.push({ q: TR.truckCheck[i].t, a, note }); }
+    const bx = f.box.value; const boxC = bx === "" ? "" : (f.unit.value === "F" ? fToC(Number(bx)) : Number(bx)); const defs = ans.filter(a => a.a === "Defecto"); const tk = get(f.truckId.value);
+    Object.assign(rec, { truckId: tk.id, type: (f.querySelector("input[name=type]:checked") || {}).value || "Antes del viaje", driver: f.driver.value.trim(), odo: f.odo.value, boxC, answers: ans, defects: defs.length }); put(rec); S.settings.lastDriver = rec.driver; persist();
+    if (defs.length) { tk.status = crit ? "Fuera de servicio" : "Con defectos"; put(tk); defs.forEach(d => put(newTask({ title: `Reparar camión ${tk.unit}: ${d.q}`, area: "Logística y cadena de frío", priority: crit ? "Alta" : "Media", due: today(), next: d.note, closeCriteria: "Reparación hecha y certificada antes del siguiente viaje (registrar en Mantenimiento)" }))); }
+    closeSheet(); toast(defs.length ? (crit ? `Camión ${tk.unit} fuera de servicio: defecto de seguridad. ` : "") + `${defs.length} tarea${defs.length > 1 ? "s" : ""} de reparación creada${defs.length > 1 ? "s" : ""}.` : "Inspección guardada. Sin defectos."); render(); return; }
+  else if (k === "maint") { Object.assign(rec, formFields(f, ["truckId", "date", "type", "odo", "vendor", "cost", "desc", "nextDate"])); put(rec); const tk = get(rec.truckId); if (tk) { if (rec.type === "Inspección anual DOT" && (!tk.annualInsp || rec.date > tk.annualInsp)) tk.annualInsp = rec.date; if (rec.nextDate) tk.nextPm = rec.nextDate; if (f.fixed.checked) tk.status = "Activo"; put(tk); } }
+  else if (k === "driver") { const isNew = !get(rec.id); Object.assign(rec, formFields(f, ["name", "status", "cdl", "licClass", "licExp", "medExp", "hireDate", "mvrDate", "reviewDate", "chqDate", "notes"]));
+    put(rec); if (isNew && rec.status === "Candidato" && !rec.approvalId) { const ap = put({ id: uid("p"), kind: "approval", decision: "Aprobar la contratación del conductor: " + rec.name, options: ["Aprobar", "Aprobar con condiciones", "Aplazar", "Rechazar"], decider: "Los socios", area: "Logística y cadena de frío", followUp: addDays(today(), 7), status: "Pendiente", evidence: "", context: "Candidato a conductor. Revisar historial de manejo, licencia, certificado médico y, si maneja con CDL, prueba de drogas pre-empleo y consulta del Clearinghouse antes de decidir." }); rec.approvalId = ap.id; put(rec); closeSheet(); toast("Guardado. Se registró la decisión de contratación como pendiente para los socios."); render(); return; } }
+  else if (k === "drvitems") { rec.items ||= {}; drvItems(rec).forEach(i => { rec.items[i.id] = { done: f[`c_${i.id}`].checked, date: f[`d_${i.id}`].value, note: f[`n_${i.id}`].value.trim() }; }); put(rec); }
+  else if (k === "lotin") { Object.assign(rec, formFields(f, ["date", "product", "qty", "unit", "source", "sourceLoc", "tlc", "tlcSource", "docType", "doc", "notes"])); rec.ok = f.ok.checked; if (!rec.tlc) { rec.tlc = newTlc(rec.date); rec.tlcSource = rec.tlcSource || "Superior Herbs, Doral FL (asignado al recibir)"; } const tv = f.temp.value; rec.tempC = tv === "" ? "" : (f.tunit.value === "F" ? fToC(Number(tv)) : Number(tv)); put(rec); closeSheet(); toast("Recepción guardada. Lote " + rec.tlc); render(); return; }
+  else if (k === "lotout") { Object.assign(rec, formFields(f, ["date", "product", "qty", "unit", "tlc", "customer", "customerLoc", "docType", "doc", "truck", "driver", "notes"])); const li = lotIns().find(x => x.tlc === rec.tlc); rec.tlcSource = li ? (li.tlcSource || li.source) : (rec.tlcSource || ""); const tv = f.temp.value; rec.tempC = tv === "" ? "" : (f.tunit.value === "F" ? fToC(Number(tv)) : Number(tv)); put(rec); if (!li) { closeSheet(); toast("Guardado. Ojo: ese código de lote no tiene recepción registrada."); render(); return; } }
+  else if (k === "recall") { Object.assign(rec, { date: today(), lot: f.lot.value.trim(), minutes: Number(f.minutes.value) || 0, pct: Number(f.pct.value) || 0, notes: f.notes.value.trim() }); put(rec); sub.mock = null; }
   else if (k === "audit") { const o = formFields(f, ["status", "doc", "owner", "due", "notes"]); if (o.status === "No aplica" && !o.notes) { $("#auMsg").textContent = "Escribe por qué no aplica: el auditor lo va a preguntar."; f.notes.focus(); return; } Object.assign(rec, o); put(rec); }
   else if (k === "auditinfo") { Object.assign(rec, formFields(f, ["date", "certifier", "scope", "previous", "notes"])); put(rec); }
   else if (k === "prodnote") { Object.assign(rec, formFields(f, ["internalTemp", "packedLife", "notes", "validated"])); put(rec); }
