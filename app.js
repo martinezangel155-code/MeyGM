@@ -1,0 +1,966 @@
+/* MeyGM (Superior Herbs) — app de una sola página, sin dependencias de compilación.
+   Datos: localStorage (modo local) y, si se activa, sincronización privada con Supabase. */
+(function () {
+"use strict";
+const C = window.SH; const LIB = window.SH_LIB || { ROLES: [], SOPS: [] };
+const KEY = "shmg.v1";
+const SB_URL = "https://hzfbcazantfjgugddkwa.supabase.co";
+const SB_KEY = "sb_publishable_n9Jwke37B5bsMGahWPyN-A_4c66BSNq";
+const STATUSES = ["Pendiente", "En curso", "Bloqueada", "Hecha"];
+const PRIOS = ["Alta", "Media", "Baja"];
+
+/* ---------- utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const uid = p => p + "-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const now = () => new Date().toISOString();
+const pad = n => String(n).padStart(2, "0");
+const isoD = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+const today = () => isoD(new Date());
+const parseD = s => { if (!s) return null; const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseD(s); d.setDate(d.getDate() + n); return isoD(d); };
+const addMonths = (s, n) => { const d = parseD(s); d.setMonth(d.getMonth() + n); return isoD(d); };
+const diffDays = (a, b) => Math.round((parseD(a) - parseD(b)) / 864e5);
+const fmt = s => { const d = parseD(s); return d ? d.toLocaleDateString("es-US", { day: "numeric", month: "short" }) : "sin fecha"; };
+const fmtLong = s => { const d = parseD(s); return d ? d.toLocaleDateString("es-US", { day: "numeric", month: "long", year: "numeric" }) : ""; };
+const money = n => (n == null || n === "" || isNaN(n)) ? "Sin datos" : Number(n).toLocaleString("es-US", { style: "currency", currency: "USD" });
+const opt = (arr, v) => arr.map(x => { const [val, lab] = Array.isArray(x) ? x : [x, x]; return `<option value="${esc(val)}"${String(val) === String(v ?? "") ? " selected" : ""}>${esc(lab)}</option>`; }).join("");
+const lines = s => String(s || "").split("\n").map(x => x.trim()).filter(Boolean);
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 2600); }
+
+/* ---------- almacenamiento ---------- */
+let S;
+function blank() { return { v: 1, items: {}, settings: { startDate: "", dayPick: null, syncWanted: false, lastPull: "" }, dirty: {} }; }
+function load() {
+  try { S = JSON.parse(localStorage.getItem(KEY)) || blank(); } catch (e) { S = blank(); }
+  S.items ||= {}; S.settings ||= blank().settings; S.dirty ||= {};
+}
+function persist() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast("No se pudo guardar en este dispositivo."); } }
+const all = kind => Object.values(S.items).filter(r => r.kind === kind && !r.deleted);
+const get = id => { const r = S.items[id]; return r && !r.deleted ? r : null; };
+function put(rec) {
+  rec.updatedAt = now(); rec.createdAt ||= rec.updatedAt;
+  S.items[rec.id] = rec;
+  if (!rec.demo) S.dirty[rec.id] = true;
+  persist(); schedulePush(); return rec;
+}
+function del(id) { const r = S.items[id]; if (!r) return; r.deleted = true; put(r); }
+function setSetting(k, v) { S.settings[k] = v; persist(); }
+
+/* ---------- reglas del plan ---------- */
+const start = () => S.settings.startDate;
+function dayNumber() { return start() ? diffDays(today(), start()) + 1 : null; }
+function currentWeek() { const d = dayNumber(); if (!d || d < 1) return 1; return Math.min(4, Math.ceil(d / 7)); }
+function currentPhase() {
+  if (!start()) return 1; const t = today();
+  for (let i = 4; i >= 1; i--) { if (t >= addMonths(start(), [0, 1, 3, 6, 9][i])) return i + 1; }
+  return 1;
+}
+function weekOf(t) { if (t.week) return Number(t.week); if (!t.due || !start()) return null; const d = diffDays(t.due, start()) + 1; return d >= 1 && d <= 31 ? Math.min(4, Math.ceil(d / 7)) : null; }
+function activatePlan() {
+  if (!start()) { openStartDate(); return; }
+  const have = new Set(all("task").map(t => t.planKey).filter(Boolean));
+  let n = 0;
+  C.PLAN.forEach(p => {
+    if (have.has(p.key)) return;
+    put({ id: uid("t"), kind: "task", type: "Tarea", planKey: p.key, title: p.title, area: p.area, phase: 1, week: p.week, owner: "Meybeth", due: addDays(start(), p.dayOffset), priority: p.priority, status: "Pendiente", blocker: "", next: p.steps[0], evidence: "", closeCriteria: p.evidence, purpose: p.purpose, steps: p.steps.map(t => ({ t, done: false })), questions: p.questions, data: p.data, recurring: "", privateNote: "" });
+    n++;
+  });
+  ensureKpis();
+  toast(n ? `Plan activado: ${n} tareas nuevas.` : "El plan ya estaba activo. No se duplicó nada.");
+  render();
+}
+function ensureKpis() {
+  const have = new Set(all("kpi").map(k => k.key));
+  C.KPIS.forEach(k => { if (!have.has(k.key)) put({ id: uid("k"), kind: "kpi", ...k, baseline: "", baselinePeriod: "", values: [], validated: false }); });
+}
+const isOpen = t => t.status !== "Hecha";
+function priorityInfo(t) {
+  let s = 0; const why = [];
+  const td = today();
+  if (t.due) {
+    const d = diffDays(t.due, td);
+    if (d < 0) { s += 100; why.push(`venció hace ${-d} ${-d === 1 ? "día" : "días"}`); }
+    else if (d === 0) { s += 80; why.push("vence hoy"); }
+    else if (d <= 3) { s += 50; why.push(`vence en ${d} ${d === 1 ? "día" : "días"}`); }
+    else if (d <= 7) { s += 15; }
+  }
+  if (t.priority === "Alta") { s += 30; why.push("es de prioridad alta"); }
+  const w = weekOf(t);
+  if (w && start() && w === currentWeek() && (dayNumber() || 0) <= 31) { s += 25; why.push(`es parte de la semana ${w} del plan`); }
+  if (t.status === "En curso") { s += 15; why.push("ya está en curso"); }
+  if (t.type === "Seguimiento") s -= 5;
+  const reason = why.length ? "Aparece porque " + why.slice(0, 2).join(" y ") + "." : "Aparece porque es la siguiente tarea abierta de tu plan.";
+  return { s, reason };
+}
+function dayPriorities() {
+  const open = all("task").filter(t => isOpen(t) && t.status !== "Bloqueada" && !(t.type === "Seguimiento"));
+  const ranked = open.map(t => ({ t, ...priorityInfo(t) })).sort((a, b) => b.s - a.s || (a.t.due || "9").localeCompare(b.t.due || "9"));
+  const pick = S.settings.dayPick && S.settings.dayPick.date === today() ? S.settings.dayPick.ids : null;
+  let res = [];
+  if (pick) pick.forEach(id => { const r = ranked.find(x => x.t.id === id); if (r) res.push({ ...r, manual: true }); });
+  for (const r of ranked) { if (res.length >= 3) break; if (!res.some(x => x.t.id === r.t.id)) res.push(r); }
+  return res.slice(0, 3);
+}
+function firstStep(t) { const s = (t.steps || []).find(x => !x.done); return s ? s.t : (t.next || ""); }
+function completeTask(t, evidence) {
+  if (evidence != null) t.evidence = evidence;
+  t.status = "Hecha"; t.doneAt = today(); put(t);
+  if (t.recurring && !t.recurredTo) {
+    const base = t.due || today();
+    const nd = t.recurring === "Semanal" ? addDays(base, 7) : t.recurring === "Diaria" ? addDays(base, 1) : addMonths(base, 1);
+    const n = put({ ...JSON.parse(JSON.stringify(t)), id: uid("t"), status: "Pendiente", doneAt: "", evidence: "", due: nd, recurredTo: "", createdAt: "", planKey: "", steps: (t.steps || []).map(s => ({ t: s.t, done: false })) });
+    t.recurredTo = n.id; put(t);
+    toast("Hecha. Se programó la siguiente para el " + fmt(nd) + ".");
+  } else toast("Tarea completada.");
+}
+
+/* ---------- navegación ---------- */
+let view = "hoy", sub = {};
+function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
+function render() {
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["asistente","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  banner();
+  const fn = VIEWS[view] || VIEWS.hoy;
+  $("#view").innerHTML = fn();
+}
+function banner() {
+  const demo = Object.values(S.items).some(r => r.demo && !r.deleted);
+  const msgs = [];
+  if (!sync.on) msgs.push("Modo local: tus datos están solo en este dispositivo y no se sincronizan. Descarga un respaldo con frecuencia (Más › Datos).");
+  if (demo) msgs.push("Hay datos de demostración cargados. Se distinguen con la etiqueta DEMO y se borran en Más › Datos.");
+  $("#banner").innerHTML = msgs.map(m => `<div class="banner">${esc(m)}</div>`).join("");
+  const chip = $("#modeChip"); chip.textContent = sync.on ? "Sincronizado" : "Modo local"; chip.classList.toggle("on", sync.on);
+  const d = dayNumber();
+  $("#subline").textContent = "Superior Herbs · General Manager" + (d && d >= 1 ? ` · Día ${d}` : start() ? ` · Inicio ${fmt(start())}` : "");
+}
+
+/* ---------- piezas comunes ---------- */
+const demoTag = r => r.demo ? '<span class="pill y">DEMO</span>' : "";
+function statusPill(s) { const c = s === "Hecha" ? "g" : s === "Bloqueada" ? "r" : s === "En curso" ? "y" : ""; return `<span class="pill ${c}">${esc(s)}</span>`; }
+function taskRow(t, extra = "") {
+  const late = isOpen(t) && t.due && t.due < today();
+  return `<div class="item ${t.status === "Hecha" ? "done" : ""}">
+    <button class="tick ${t.status === "Hecha" ? "on" : ""}" data-act="toggleTask" data-id="${t.id}" aria-label="${t.status === "Hecha" ? "Reabrir" : "Marcar como hecha"}: ${esc(t.title)}">${t.status === "Hecha" ? "✓" : ""}</button>
+    <div class="body"><button class="t" data-act="editTask" data-id="${t.id}">${esc(t.title)}</button>
+    <div class="tags">${t.type === "Seguimiento" ? '<span class="pill">Seguimiento</span>' : ""}${demoTag(t)}<span class="${late ? "late" : ""}">${late ? "Vencida · " : ""}${esc(fmt(t.due))}</span><span class="tag">${esc(t.area || "Sin área")}</span>${t.owner ? `<span>${esc(t.owner)}</span>` : ""}${t.status !== "Pendiente" ? statusPill(t.status) : ""}${t.recurring ? `<span>↻ ${esc(t.recurring)}</span>` : ""}</div>
+    ${t.status === "Bloqueada" && t.blocker ? `<div class="why blk">Bloqueo: ${esc(t.blocker)}</div>` : ""}
+    ${extra}</div></div>`;
+}
+const section = (title, inner, empty) => `<h2>${esc(title)}</h2><div class="card">${inner || `<div class="empty">${esc(empty)}</div>`}</div>`;
+
+/* ---------- vistas ---------- */
+const VIEWS = {};
+VIEWS.hoy = () => {
+  if (!start()) return `<div class="card hl"><h3>Empecemos</h3><p>Dime tu fecha de inicio como General Manager. Con ella calculo las semanas del plan del primer mes.</p><button class="btn" data-act="startDate">Fijar fecha de inicio</button></div>${captureCard()}`;
+  const tasks = all("task");
+  const noPlan = !tasks.some(t => t.planKey);
+  const pr = dayPriorities();
+  const td = today();
+  const prIds = new Set(pr.map(x => x.t.id));
+  const dueList = tasks.filter(t => isOpen(t) && t.due && t.due <= td && !prIds.has(t.id) && t.status !== "Bloqueada" && t.type !== "Seguimiento").sort((a, b) => a.due.localeCompare(b.due));
+  const blocked = tasks.filter(t => t.status === "Bloqueada");
+  const follow = tasks.filter(t => isOpen(t) && t.type === "Seguimiento" && (!t.due || t.due <= addDays(td, 2))).sort((a, b) => (a.due || "9").localeCompare(b.due || "9"));
+  const appr = all("approval").filter(a => a.status === "Pendiente").sort((a, b) => (a.followUp || "9").localeCompare(b.followUp || "9"));
+  const yesterday = all("daylog").filter(l => l.date < td).sort((a, b) => b.date.localeCompare(a.date))[0];
+  const prHtml = pr.map((x, i) => `<div class="item"><div class="mv"><button data-act="moveDay" data-id="${x.t.id}" data-dir="-1" aria-label="Subir" ${i === 0 ? "disabled" : ""}>▲</button><button data-act="moveDay" data-id="${x.t.id}" data-dir="1" aria-label="Bajar" ${i === pr.length - 1 ? "disabled" : ""}>▼</button></div>
+    <div class="body"><button class="t" data-act="editTask" data-id="${x.t.id}">${i + 1}. ${esc(x.t.title)}</button>
+    <div class="why">${esc(x.manual ? "La ordenaste tú para hoy. " + x.reason : x.reason)}</div>
+    ${firstStep(x.t) ? `<div class="small">Siguiente acción: ${esc(firstStep(x.t))}</div>` : ""}
+    <div class="tags">${demoTag(x.t)}<span class="tag">${esc(x.t.area)}</span>${statusPill(x.t.status)}</div></div>
+    <button class="tick" data-act="toggleTask" data-id="${x.t.id}" aria-label="Marcar como hecha">${""}</button></div>`).join("");
+  return `
+  ${yesterday && yesterday.firstStep ? `<div class="card"><span class="muted">Primer paso que dejaste para hoy</span><p><b>${esc(yesterday.firstStep)}</b></p></div>` : ""}
+  ${noPlan ? `<div class="card hl"><h3>Activa tu plan del primer mes</h3><p class="muted">Carga 15 tareas guiadas en 4 semanas, con propósito, pasos, preguntas, datos y evidencia de cierre. Puedes editarlas todas.</p><button class="btn" data-act="activatePlan">Activar plan</button></div>` : ""}
+  <div class="row between"><h2>Mis 3 prioridades de hoy</h2><div class="row"><button class="btn sm" data-act="whereStart">¿Por dónde empiezo?</button><button class="btn sm alt" data-act="go" data-view="asistente">Asistente</button></div></div>
+  <div class="card">${prHtml || '<div class="empty">No hay tareas abiertas para priorizar.</div>'}</div>
+  ${captureCard()}
+  ${section("Vencimientos", dueList.map(t => taskRow(t)).join(""), "Nada más vence hoy.")}
+  ${section("Bloqueos", blocked.map(t => taskRow(t)).join(""), "Sin bloqueos.")}
+  ${section("Seguimientos", follow.map(t => taskRow(t)).join(""), "Sin seguimientos para hoy.")}
+  ${section("Decisiones pendientes de los socios", appr.map(approvalRow).join(""), "No hay decisiones pendientes registradas.")}
+  <div class="card"><h3>Cerrar el día</h3><p class="muted">Revisa qué avanzaste, qué quedó abierto y deja el primer paso de mañana.</p><button class="btn alt" data-act="closeDay">Cerrar el día</button></div>`;
+};
+function captureCard() {
+  return `<div class="card"><h3>Captura rápida</h3><form data-form="capture" class="mv" style="gap:8px">
+  <textarea name="text" rows="2" placeholder="Nota de pasillo: qué viste o qué te dijeron" aria-label="Nota rápida" required></textarea>
+  <div class="row"><select name="as" aria-label="Guardar como" style="flex:1">${opt([["Tarea","Tarea"],["Seguimiento","Seguimiento"],["Hallazgo","Preocupación o hallazgo"]], "Tarea")}</select>
+  <select name="area" aria-label="Área" style="flex:1">${opt(["", ...C.AREAS].map(a => [a, a || "Área (opcional)"]), "")}</select>
+  <button class="btn" type="submit">Guardar</button></div></form></div>`;
+}
+function approvalRow(a) {
+  const late = a.status === "Pendiente" && a.followUp && a.followUp < today();
+  return `<div class="item"><div class="body"><button class="t" data-act="editApproval" data-id="${a.id}">${esc(a.decision)}</button>
+  <div class="tags">${demoTag(a)}<span>Decide: ${esc(a.decider || "por definir")}</span><span class="${late ? "late" : ""}">Seguimiento: ${esc(fmt(a.followUp))}</span>${statusPill(a.status)}</div></div></div>`;
+}
+
+VIEWS.guia = () => {
+  if (!start()) return `<div class="card hl"><h3>Fecha de inicio</h3><p>La guía calcula las semanas a partir de tu fecha de inicio.</p><button class="btn" data-act="startDate">Fijar fecha de inicio</button></div>`;
+  const tasks = all("task"); const cw = currentWeek(); const d = dayNumber();
+  const wk = [1, 2, 3, 4].map(w => { const ts = tasks.filter(t => weekOf(t) === w); const dn = ts.filter(t => !isOpen(t)).length; const pc = ts.length ? Math.round(dn * 100 / ts.length) : 0;
+    return `<button class="wk ${w === cw && d <= 31 ? "now" : ""}" data-act="weekSel" data-w="${w}"><b>Semana ${w}</b>${fmt(addDays(start(), (w - 1) * 7))}<br>${dn}/${ts.length} hechas<div class="bar"><i style="width:${pc}%"></i></div></button>`; }).join("");
+  const sel = sub.week || cw;
+  const wt = tasks.filter(t => weekOf(t) === sel).sort((a, b) => (a.due || "9").localeCompare(b.due || "9"));
+  const ph = currentPhase();
+  return `<div class="row between"><h2>Guía por fases</h2><button class="btn sm" data-act="whereStart">¿Por dónde empiezo?</button></div>
+  <div class="card"><div class="row between"><div><b>Inicio: ${esc(fmtLong(start()))}</b><div class="muted">${d >= 1 ? `Día ${d} · fase ${ph}: ${esc(C.PHASES[ph - 1].name)}` : `Faltan ${1 - d} días para tu inicio`}</div></div><button class="btn sm alt" data-act="startDate">Cambiar</button></div></div>
+  <h2>Primer mes</h2><div class="weeks">${wk}</div>
+  ${!tasks.some(t => t.planKey) ? `<div class="card hl"><p>El plan del primer mes aún no está cargado.</p><button class="btn" data-act="activatePlan">Activar plan</button></div>` : `<div class="row" style="margin-top:8px"><button class="btn sm alt" data-act="activatePlan">Restaurar tareas del plan que falten</button></div>`}
+  ${section(`Semana ${sel}`, wt.map(t => taskRow(t, t.purpose ? `<div class="why">${esc(t.purpose)}</div>` : "")).join(""), "No hay tareas en esta semana.")}
+  <h2>Fases siguientes</h2><div class="card phases">${C.PHASES.map(p => `<div class="ph"><b>${p.n}. ${esc(p.name)}<br><span class="muted">${esc(p.months)}${start() ? " · desde " + esc(fmt(addMonths(start(), [0, 1, 3, 6, 9][p.n - 1]))) : ""}</span></b><span class="small">${esc(p.focus)}${p.n === ph ? ' <span class="pill g">Fase actual</span>' : ""}</span></div>`).join("")}</div>`;
+};
+
+VIEWS.tareas = () => {
+  const f = sub.tf || (sub.tf = { area: "", owner: "", when: "", st: "abiertas", q: "" });
+  const owners = [...new Set(all("task").map(t => t.owner).filter(Boolean))].sort();
+  const td = today(), wkEnd = addDays(td, 7);
+  const list = all("task").filter(t =>
+    (!f.area || t.area === f.area) && (!f.owner || t.owner === f.owner) &&
+    (f.st === "todas" || (f.st === "abiertas" ? isOpen(t) : t.status === f.st)) &&
+    (!f.when || (f.when === "vencidas" ? (t.due && t.due < td && isOpen(t)) : f.when === "hoy" ? t.due === td : f.when === "semana" ? (t.due && t.due >= td && t.due <= wkEnd) : f.when === "sin" ? !t.due : true)) &&
+    (!f.q || (t.title + " " + (t.next || "") + " " + (t.blocker || "")).toLowerCase().includes(f.q.toLowerCase()))
+  ).sort((a, b) => (a.status === "Hecha") - (b.status === "Hecha") || (a.due || "9").localeCompare(b.due || "9"));
+  return `<div class="row between"><h2>Tareas</h2><button class="btn sm" data-act="newTask">Nueva tarea</button></div>
+  <div class="card grid2" data-filter="tf">
+   <label>Buscar<input type="search" name="q" value="${esc(f.q)}"></label>
+   <label>Área<select name="area">${opt([["", "Todas"], ...C.AREAS], f.area)}</select></label>
+   <label>Persona<select name="owner">${opt([["", "Todas"], ...owners], f.owner)}</select></label>
+   <label>Fecha<select name="when">${opt([["", "Todas"], ["vencidas", "Vencidas"], ["hoy", "Hoy"], ["semana", "Próximos 7 días"], ["sin", "Sin fecha"]], f.when)}</select></label>
+   <label>Estado<select name="st">${opt([["abiertas", "Abiertas"], ["todas", "Todas"], ...STATUSES], f.st)}</select></label>
+  </div>
+  <div class="card">${list.map(t => taskRow(t)).join("") || '<div class="empty">No hay tareas con estos filtros.</div>'}</div>
+  <p class="muted small">${list.length} tareas.</p>`;
+};
+
+VIEWS.acuerdos = () => {
+  const tab = sub.at || "reuniones";
+  const tabs = [["reuniones", "Reuniones"], ["aprobaciones", "Decisiones y aprobaciones"], ["riesgos", "Riesgos y hallazgos"]].map(([k, l]) => `<button data-act="atab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body = "";
+  if (tab === "reuniones") {
+    const ms = all("meeting").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    body = `<div class="card"><h3>Nueva reunión</h3><div class="row">${C.MEETING_TEMPLATES.map(t => `<button class="btn sm alt" data-act="newMeeting" data-tpl="${t.id}">${esc(t.name)}</button>`).join("")}</div></div>
+    <div class="card">${ms.map(m => { const ag = m.agreements || []; const pend = ag.filter(a => !a.taskId && !a.approvalId).length;
+      return `<div class="item"><div class="body"><button class="t" data-act="editMeeting" data-id="${m.id}">${esc(m.title)}</button><div class="tags">${demoTag(m)}<span>${esc(fmt(m.date))}</span><span>${ag.length} acuerdos</span>${pend ? `<span class="late">${pend} sin convertir</span>` : ""}</div></div></div>`; }).join("") || '<div class="empty">Aún no hay reuniones.</div>'}</div>`;
+  } else if (tab === "aprobaciones") {
+    const as = all("approval").sort((a, b) => (a.status === "Pendiente" ? 0 : 1) - (b.status === "Pendiente" ? 0 : 1) || (a.followUp || "9").localeCompare(b.followUp || "9"));
+    body = `<div class="card"><p class="muted">Registra aquí lo que necesitas que decidan los socios. La app solo guarda la solicitud y la evidencia de la decisión: nunca la da por hecha.</p><button class="btn sm" data-act="newApproval">Nueva solicitud de decisión</button></div>
+    <div class="card">${as.map(approvalRow).join("") || '<div class="empty">No hay solicitudes registradas.</div>'}</div>`;
+  } else {
+    const fil = sub.rf || "todos";
+    const is = all("issue").filter(i => fil === "todos" || (fil === "verificar" ? i.nature === "Preocupación reportada" : fil === "verificados" ? i.nature === "Hallazgo verificado" : (i.isRisk && i.escalate && i.status !== "Cerrado"))).sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    body = `<div class="card"><div class="row"><button class="btn sm" data-act="newIssue">Nuevo registro</button>${[["todos", "Todos"], ["verificar", "Por verificar"], ["verificados", "Verificados"], ["escalar", "Riesgos a escalar"]].map(([k, l]) => `<button class="btn sm ${fil === k ? "" : "alt"}" data-act="rfil" data-k="${k}">${l}</button>`).join("")}</div>
+    <p class="muted small">Una preocupación reportada es lo que alguien te dijo. Un hallazgo verificado tiene evidencia.</p></div>
+    <div class="card">${is.map(issueRow).join("") || '<div class="empty">Nada registrado aquí.</div>'}</div>`;
+  }
+  return `<h2>Acuerdos</h2><div class="tabs">${tabs}</div>${body}`;
+};
+function issueRow(i) {
+  const pill = i.nature === "Hallazgo verificado" ? '<span class="pill g">Verificado</span>' : i.nature === "Descartado" ? '<span class="pill">Descartado</span>' : '<span class="pill y">Por verificar</span>';
+  return `<div class="item"><div class="body"><button class="t" data-act="editIssue" data-id="${i.id}">${esc(i.title)}</button><div class="tags">${demoTag(i)}${pill}${i.isRisk ? `<span class="pill ${i.severity === "Alta" ? "r" : "y"}">Riesgo ${esc(i.severity || "")}</span>` : ""}${i.isRisk && i.escalate ? '<span class="late">Escalar</span>' : ""}<span class="tag">${esc(i.area || "Sin área")}</span>${i.private ? "<span>Privado</span>" : ""}</div>${i.nextStep ? `<div class="why">Siguiente paso: ${esc(i.nextStep)}</div>` : ""}</div></div>`;
+}
+
+VIEWS.mas = () => `<h2>Más</h2>${[
+  ["asistente", "Asistente (IA)", "Pregúntale qué hacer, pídele borradores o ideas. Solo propone: nada se guarda sin que tú lo confirmes."],
+  ["biblioteca", "Cargos y manual de procedimientos", "Funciones típicas de cada cargo en una empresa de produce y 18 procedimientos base para adaptar."],
+  ["productos", "Productos y calidad", "Temperatura, humedad, vida útil, etileno y cuidados de cada producto, con fuentes (FDA, UC Davis, USDA, PrimusGFS)."],
+  ["indicadores", "Indicadores", "Fórmula, fuente, línea base y valores. Si falta un dato se muestra “Sin datos”."],
+  ["incidentes", "Reclamos y créditos", "Incidentes con reclamos y créditos separados, sin duplicar pérdidas."],
+  ["informes", "Informes", "Resumen semanal e informe del día 30, con vista previa sin notas privadas."],
+  ["oportunidades", "Oportunidades", "Registro sencillo de oportunidades comerciales y de abastecimiento."],
+  ["estructura", "Estructura", "Organigrama actual por confirmar y propuestas de estructura."],
+  ["documentos", "Documentos y plantillas", "Entrevistas, revisión de un pedido, descripción de cargo y procedimientos."],
+  ["datos", "Datos, respaldo y sincronización", "Respaldo, restauración, CSV, datos de demostración e inicio de sesión."]
+].map(([v, t, d]) => `<button class="card" style="width:100%;text-align:start" data-act="go" data-view="${v}"><h3>${t}</h3><p class="muted">${d}</p></button>`).join("")}`;
+
+VIEWS.indicadores = () => {
+  const ks = all("kpi");
+  return `<div class="row between"><h2>Indicadores</h2><button class="btn sm" data-act="newKpi">Nuevo indicador</button></div>
+  ${ks.length ? "" : `<div class="card"><p>Empieza con dos indicadores sugeridos para validar con los socios.</p><button class="btn sm" data-act="loadKpis">Cargar sugeridos</button></div>`}
+  ${ks.map(k => { const last = (k.values || []).slice().sort((a, b) => (b.period || "").localeCompare(a.period || ""))[0];
+    return `<button class="card" style="width:100%;text-align:start" data-act="editKpi" data-id="${k.id}"><div class="row between"><h3>${esc(k.name)}</h3>${k.validated ? '<span class="pill g">Validado con socios</span>' : '<span class="pill y">Por validar</span>'}</div>
+    <div class="grid2" style="margin-top:6px"><div><span class="muted">Línea base</span><div class="kpi">${k.baseline === "" || k.baseline == null ? "Sin datos" : esc(k.baseline) + " " + esc(k.unit)}</div></div>
+    <div><span class="muted">Último valor${last ? " (" + esc(last.period) + ")" : ""}</span><div class="kpi">${last && last.value !== "" ? esc(last.value) + " " + esc(k.unit) : "Sin datos"}</div></div></div>
+    <p class="muted small">${esc(k.formula)} · Fuente: ${esc(k.source)} · ${esc(k.period)} · Responsable: ${esc(k.owner)}</p></button>`; }).join("")}`;
+};
+const incLoss = i => (i.credits || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+VIEWS.incidentes = () => {
+  const is = all("incident").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+  const hasCredits = is.some(i => (i.credits || []).length);
+  const total = is.reduce((s, i) => s + incLoss(i), 0);
+  return `<div class="row between"><h2>Reclamos y créditos</h2><button class="btn sm" data-act="newIncident">Nuevo incidente</button></div>
+  <div class="card"><span class="muted">Pérdida registrada por créditos</span><div class="kpi">${hasCredits ? money(total) : "Sin datos"}</div><p class="muted small">Cada incidente agrupa sus reclamos y sus créditos. La pérdida se cuenta solo por los créditos emitidos, así un reclamo y su crédito no se suman dos veces.</p></div>
+  <div class="card">${is.map(i => `<div class="item"><div class="body"><button class="t" data-act="editIncident" data-id="${i.id}">${esc(i.title)}</button><div class="tags">${demoTag(i)}<span>${esc(fmt(i.date))}</span><span>${(i.claims || []).length} reclamos</span><span>${(i.credits || []).length} créditos</span><span>${(i.credits || []).length ? money(incLoss(i)) : "Sin datos"}</span>${statusPill(i.status || "Abierto")}</div></div></div>`).join("") || '<div class="empty">Sin incidentes registrados.</div>'}</div>`;
+};
+VIEWS.oportunidades = () => {
+  const os = all("opp").sort((a, b) => (a.nextDate || "9").localeCompare(b.nextDate || "9"));
+  return `<div class="row between"><h2>Oportunidades</h2><button class="btn sm" data-act="newOpp">Nueva oportunidad</button></div>
+  <div class="card"><p class="muted small">Una oportunidad no es un compromiso. Se evalúa por margen, capacidad, calidad y confiabilidad, y cualquier acuerdo pasa por los socios. No registres datos confidenciales de antiguos empleadores.</p></div>
+  <div class="card">${os.map(o => `<div class="item"><div class="body"><button class="t" data-act="editOpp" data-id="${o.id}">${esc(o.name)}</button><div class="tags">${demoTag(o)}<span class="tag">${esc(o.type)}</span><span>${esc(o.status)}</span><span>Próxima acción: ${esc(o.nextAction || "por definir")} · ${esc(fmt(o.nextDate))}</span></div><div class="why">Margen ${esc(o.margin)} · Capacidad ${esc(o.capacity)} · Calidad ${esc(o.quality)} · Confiabilidad ${esc(o.reliability)}</div></div></div>`).join("") || '<div class="empty">Sin oportunidades registradas.</div>'}</div>`;
+};
+const scen = p => (p.status || "").startsWith("Propuesta") ? "Propuesta" : "Actual";
+const people = sc => all("person").filter(p => scen(p) === sc);
+function bossOf(p, list) { if (p.reportsToId === "socios") return "socios"; return list.find(x => x.id === p.reportsToId) ? p.reportsToId : ""; }
+function orgAlerts(sc) {
+  const list = people(sc); const out = [];
+  if (!list.length) return out;
+  list.filter(p => !bossOf(p, list)).forEach(p => out.push({ t: `${p.name}${p.role ? " (" + p.role + ")" : ""} no tiene jefe definido.`, id: p.id }));
+  C.AREAS.filter(a => a !== "Dirección y socios" && !list.some(p => p.area === a && !p.vacancy)).forEach(a => out.push({ t: `${a}: sin responsable ${list.some(p => p.area === a) ? "cubierto (solo vacante)" : "registrado"}.` }));
+  list.forEach(p => { const n = list.filter(x => x.reportsToId === p.id).length; if (n > 7) out.push({ t: `${p.name} tiene ${n} reportes directos; revisar si es manejable.`, id: p.id }); });
+  const seen = {}; list.forEach(p => lines(p.duties).forEach(d => { const k = d.toLowerCase().replace(/[^a-záéíóúñ0-9 ]/g, "").trim(); if (k.length < 6) return; (seen[k] ||= new Set()).add(p.name); }));
+  Object.entries(seen).filter(([, v]) => v.size > 1).forEach(([k, v]) => out.push({ t: `Función repetida en ${[...v].join(", ")}: “${k}”.` }));
+  list.forEach(p => { let cur = p, hops = 0; while (cur && cur.reportsToId && cur.reportsToId !== "socios" && hops < 50) { cur = list.find(x => x.id === cur.reportsToId); hops++; if (cur && cur.id === p.id) { out.push({ t: `Hay un ciclo de reporte que incluye a ${p.name}.`, id: p.id }); break; } } });
+  return out;
+}
+function orgNode(p, list, depth) {
+  const kids = depth < 12 ? list.filter(x => x.reportsToId === p.id) : [];
+  return `<li><button class="node ${p.vacancy ? "vac" : ""} ${p.demo ? "demo" : ""}" data-act="editPerson" data-id="${p.id}"><b>${esc(p.vacancy ? "Vacante" : p.name)}</b><span>${esc(p.role || "Sin cargo")}</span><small>${esc(p.area || "")}</small></button>${kids.length ? `<ul>${kids.map(k => orgNode(k, list, depth + 1)).join("")}</ul>` : ""}</li>`;
+}
+function orgChart(sc) {
+  const list = people(sc);
+  if (!list.length) return `<div class="empty">Sin personas registradas en ${sc === "Actual" ? "el organigrama actual" : "la propuesta"}.</div>`;
+  const tops = list.filter(p => bossOf(p, list) === "socios");
+  const loose = list.filter(p => !bossOf(p, list));
+  return `<div class="org"><ul><li><div class="node top"><b>Socios</b><span>Junta de los cuatro socios</span></div>${tops.length ? `<ul>${tops.map(t => orgNode(t, list, 0)).join("")}</ul>` : ""}</li></ul></div>
+  ${loose.length ? `<p class="small late">Sin jefe definido (no aparecen en el gráfico): ${loose.map(p => `<button class="linkbtn" data-act="editPerson" data-id="${p.id}">${esc(p.name)}</button>`).join(", ")}</p>` : ""}`;
+}
+VIEWS.estructura = () => {
+  const mode = sub.om || "grafico";
+  const tabs = [["grafico", "Organigrama"], ["comparar", "Actual vs propuesta"], ["lista", "Lista"]].map(([k, l]) => `<button data-act="omode" data-k="${k}" aria-pressed="${mode === k}">${l}</button>`).join("");
+  const sc = sub.os || "Actual";
+  const alertBox = s2 => { const al = orgAlerts(s2); return al.length ? `<div class="card"><h3>Revisar (${al.length})</h3><ul class="list-plain">${al.slice(0, 12).map(x => `<li class="small">${x.id ? `<button class="linkbtn" data-act="editPerson" data-id="${x.id}">${esc(x.t)}</button>` : esc(x.t)}</li>`).join("")}</ul></div>` : ""; };
+  let body;
+  if (mode === "lista") {
+    const group = st => { const arr = people(st); return C.AREAS.map(a => { const g = arr.filter(p => p.area === a); return g.length ? `<h3 style="margin-top:10px">${esc(a)}</h3>` + g.map(p => { const boss = list => { const b2 = bossOf(p, list); return b2 === "socios" ? "Socios" : b2 ? (get(b2) || {}).name : (p.reportsTo || "por confirmar"); }; return `<div class="item"><div class="body"><button class="t" data-act="editPerson" data-id="${p.id}">${esc(p.vacancy ? "Vacante" : p.name)} · ${esc(p.role)}</button><div class="tags">${demoTag(p)}${p.vacancy ? '<span class="pill y">Vacante</span>' : ""}<span>Reporta a: ${esc(boss(arr))}</span><span>${esc(p.status)}</span></div></div></div>`; }).join("") : ""; }).join("") || '<div class="empty">Sin registros.</div>'; };
+    body = `<h2>Organigrama actual</h2><div class="card">${group("Actual")}</div><h2>Propuesta de estructura</h2><div class="card">${group("Propuesta")}</div>`;
+  } else if (mode === "comparar") {
+    body = `<div class="cmp"><div><h2>Actual</h2><div class="card">${orgChart("Actual")}</div>${alertBox("Actual")}</div><div><h2>Propuesta</h2><div class="card">${orgChart("Propuesta")}</div>${alertBox("Propuesta")}</div></div>`;
+  } else {
+    body = `<div class="tabs">${["Actual", "Propuesta"].map(k => `<button data-act="oscen" data-k="${k}" aria-pressed="${sc === k}">${k === "Actual" ? "Actual" : "Propuesta"}</button>`).join("")}</div><div class="card">${orgChart(sc)}</div>${alertBox(sc)}`;
+  }
+  const hasActual = people("Actual").length, hasProp = people("Propuesta").length;
+  return `<div class="row between"><h2>Estructura</h2><div class="row"><button class="btn sm" data-act="newPerson">Añadir persona</button><button class="btn sm alt" data-act="newVacancy">Añadir vacante</button></div></div>
+  <div class="card"><p class="muted small">El organigrama actual queda “por confirmar” hasta validarlo con cada responsable. La propuesta es un borrador para los socios: crear puestos o contratar requiere su aprobación.</p>
+  <div class="row">${hasActual && !hasProp ? '<button class="btn sm alt" data-act="copyToProp">Usar el actual como base de la propuesta</button>' : ""}<button class="btn sm alt" data-act="printOrg">Imprimir o PDF</button></div></div>
+  <div class="tabs">${tabs}</div>${body}`;
+};
+VIEWS.documentos = () => {
+  const ds = all("doc").sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  return `<h2>Documentos y plantillas</h2><div class="card"><h3>Crear desde plantilla</h3><div class="row">${C.DOC_TEMPLATES.map(t => `<button class="btn sm alt" data-act="newDoc" data-tpl="${t.id}">${esc(t.name)}</button>`).join("")}<button class="btn sm alt" data-act="newDoc" data-tpl="">En blanco</button></div></div>
+  <div class="card">${ds.map(d => `<div class="item"><div class="body"><button class="t" data-act="editDoc" data-id="${d.id}">${esc(d.title)}</button><div class="tags">${demoTag(d)}<span class="tag">${esc(d.area || "Sin área")}</span><span>${esc(d.status)}</span>${d.private ? "<span>Privado</span>" : ""}<span>Editado ${esc(fmt((d.updatedAt || "").slice(0, 10)))}</span></div></div></div>`).join("") || '<div class="empty">Aún no hay documentos.</div>'}</div>`;
+};
+VIEWS.informes = () => `<h2>Informes</h2>
+  <div class="card"><h3>Resumen semanal</h3><p class="muted">Últimos 7 días: avances, hechos verificados, riesgos, decisiones pendientes y próximos pasos.</p><button class="btn" data-act="report" data-k="semanal">Vista previa</button></div>
+  <div class="card"><h3>Informe del día 30</h3><p class="muted">${start() ? `Del ${esc(fmtLong(start()))} al ${esc(fmtLong(addDays(start(), 29)))}.` : "Fija tu fecha de inicio para calcular el período."}</p><button class="btn" data-act="report" data-k="dia30" ${start() ? "" : "disabled"}>Vista previa</button></div>
+  <p class="muted small">Las notas privadas quedan fuera por defecto. La app no envía nada: tú decides si imprimes, guardas en PDF o copias el texto.</p>`;
+VIEWS.datos = () => `<h2>Datos, respaldo y sincronización</h2>
+  <div class="card"><h3>Estado</h3><p>${sync.on ? `Sincronizado con tu cuenta (${esc(sync.email)}). Tus datos reales se guardan en tu base privada y los ves en iPhone y computadora.` : "Modo local. Tus datos están solo en este navegador y no se sincronizan."}</p>
+   ${sync.on ? `<button class="btn alt sm" data-act="syncNow">Sincronizar ahora</button> <button class="btn warn sm" data-act="logout">Cerrar sesión</button>` : syncForm()}</div>
+  <div class="card"><h3>Respaldo</h3><p class="muted">Descarga un archivo con todos tus datos reales. Guárdalo en un lugar seguro.</p><div class="row"><button class="btn" data-act="backup">Descargar respaldo</button><label class="btn alt" style="display:inline-grid;place-items:center;color:var(--ink)">Restaurar respaldo<input type="file" accept="application/json,.json" data-act="restore" hidden></label></div></div>
+  <div class="card"><h3>Exportar a CSV</h3><div class="row">${[["task", "Tareas"], ["meeting", "Acuerdos de reuniones"], ["approval", "Decisiones"], ["issue", "Riesgos y hallazgos"], ["kpi", "Indicadores"], ["incident", "Reclamos y créditos"], ["opp", "Oportunidades"], ["person", "Estructura"]].map(([k, l]) => `<button class="btn sm alt" data-act="csv" data-k="${k}">${l}</button>`).join("")}</div><p class="muted small">Las notas privadas no se incluyen en los CSV.</p></div>
+  <div class="card"><h3>Datos de demostración</h3><p class="muted">Ejemplos ficticios para probar la app. Están marcados DEMO, no se sincronizan ni entran en los respaldos.</p><div class="row"><button class="btn sm alt" data-act="demoLoad">Cargar demostración</button><button class="btn sm warn" data-act="demoClear">Borrar demostración</button></div></div>
+  <div class="card"><h3>Borrar todo</h3><p class="muted">Elimina los datos de este dispositivo. Descarga antes un respaldo.</p><button class="btn sm warn" data-act="wipe">Borrar todo en este dispositivo</button></div>`;
+function syncForm() {
+  return `<p class="muted small">Para usar los mismos datos en iPhone y computadora, entra con tu cuenta privada. Al entrar, los datos reales de este dispositivo se suben a tu base privada (los de demostración no).</p>
+  <form data-form="login" class="mv" style="gap:8px"><input name="email" type="email" autocomplete="username" placeholder="Correo" required aria-label="Correo"><input name="password" type="password" autocomplete="current-password" minlength="8" placeholder="Contraseña (mínimo 8)" required aria-label="Contraseña">
+  <div class="row"><button class="btn" type="submit">Entrar</button><button class="btn alt" type="button" data-act="signup">Crear mi cuenta</button></div><p class="small" id="loginMsg"></p></form>`;
+}
+
+
+
+/* ---------- productos y estándares ---------- */
+const srcLinks = ids => (ids || []).map(k => C.SOURCES[k]).filter(Boolean).map(x => `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(" · ");
+VIEWS.productos = () => {
+  const tab = sub.pt || "productos";
+  const tabs = [["productos", "Productos"], ["estandares", "Estándares de calidad"]].map(([k, l]) => `<button data-act="ptab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body;
+  if (tab === "estandares") body = C.QC_STANDARDS.map(q => `<div class="card"><h3>${esc(q.title)}</h3><p>${esc(q.text)}</p>${q.src.length ? `<p class="small muted">Fuente: ${srcLinks(q.src)}</p>` : ""}</div>`).join("");
+  else {
+    const groups = [...new Set(C.PRODUCTS.map(p => p.group))];
+    body = groups.map(g => `<h2>${esc(g)}</h2>` + C.PRODUCTS.filter(p => p.group === g).map(p => { const n = get("pn-" + p.id);
+      return `<details class="card prod" data-pid="${p.id}" ${(sub.op || new Set()).has(p.id) ? "open" : ""}><summary><b>${esc(p.name)}</b><span class="tags"><span class="tag">${esc(p.tempC)}</span><span>${esc(p.tempF)}</span>${n && n.validated ? '<span class="pill g">Estándar interno validado</span>' : ""}</span></summary>
+      <dl class="kv"><dt>Temperatura</dt><dd>${esc(p.tempC)} · ${esc(p.tempF)}</dd><dt>Humedad relativa</dt><dd>${esc(p.rh)}</dd><dt>Vida en almacenamiento</dt><dd>${esc(p.life)}</dd><dt>Etileno</dt><dd>${esc(p.ethylene)}</dd><dt>Riesgos</dt><dd>${esc(p.risks)}</dd><dt>Cuidados</dt><dd>${esc(p.care)}</dd><dt>Trazabilidad FDA</dt><dd>${p.ftl ? "En la lista de trazabilidad (FSMA 204)" : "No"}${p.ftlNote ? ". " + esc(p.ftlNote) : ""}</dd></dl>
+      <p class="small muted">Fuente: ${srcLinks(p.src)}</p>
+      <div class="card" style="margin:8px 0 0"><b>Estándar interno de Superior</b>${n ? `<p class="small">Temperatura: ${esc(n.internalTemp || "por definir")} · Vida útil empacado: ${esc(n.packedLife || "por validar")}${n.notes ? "<br>" + esc(n.notes) : ""}</p>` : '<p class="small muted">Sin definir. La vida útil del producto empacado debe validarse con pruebas propias.</p>'}
+      <div class="row"><button class="btn sm alt" data-act="editProdNote" data-pid="${p.id}">${n ? "Editar" : "Definir"} estándar interno</button><button class="btn sm alt" data-act="prodTask" data-pid="${p.id}">Crear tarea: prueba de vida útil</button></div></div></details>`; }).join("")).join("");
+  }
+  return `<h2>Productos y calidad</h2><div class="card"><p class="muted small">Referencias públicas para condiciones óptimas de almacenamiento. No son la vida útil garantizada del producto empacado de Superior: tu estándar interno se valida con pruebas propias y lo aprueba quien corresponda.</p></div><div class="tabs">${tabs}</div>${body}`;
+};
+function prodNoteForm(pid) {
+  const p = C.PRODUCTS.find(x => x.id === pid); const n = get("pn-" + pid) || { id: "pn-" + pid, kind: "prodnote", pid, internalTemp: "", packedLife: "", notes: "", validated: false };
+  openSheet(`${sheetHead("Estándar interno: " + p.name)}<form data-form="prodnote" data-id="${n.id}" class="mv" style="gap:10px">
+   <p class="small muted">Referencia: ${esc(p.tempC)} · ${esc(p.rh)} · ${esc(p.life)}</p>
+   <label>Temperatura objetivo en Superior<input name="internalTemp" value="${esc(n.internalTemp)}" placeholder="Ej.: 0 a 2 °C (32 a 36 °F)"></label>
+   <label>Vida útil del producto empacado (validada)<input name="packedLife" value="${esc(n.packedLife)}" placeholder="Ej.: 10 días, según prueba del (fecha)"></label>
+   <label>Notas: empaque, cámara, criterios de rechazo<textarea name="notes" rows="3">${esc(n.notes)}</textarea></label>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" name="validated" ${n.validated ? "checked" : ""}> Validado con pruebas y aprobado por quien corresponde</label>
+   <button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = n;
+}
+
+
+/* ---------- biblioteca: cargos y manual ---------- */
+const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
+const roleText = r => `Descripción de cargo: ${r.name}\nÁrea: ${r.area}\nReporta a: ${r.reportsTo}\n\nPropósito del puesto\n${r.purpose}\n\nFunciones principales\n${r.duties.map(d => "- " + d).join("\n")}\n\nIndicadores de desempeño\n${r.kpis.map(d => "- " + d).join("\n")}\n\nRequisitos y competencias\n${r.reqs.map(d => "- " + d).join("\n")}\n\nProcedimientos que aplica o supervisa\n${r.sops.map(id => { const x = LIB.SOPS.find(s2 => s2.id === id); return x ? `- ${x.code} ${x.title}` : ""; }).filter(Boolean).join("\n")}\n\nEstado: BORRADOR DE REFERENCIA. Adaptar a Superior, validar con la persona y el área; crear o cambiar puestos requiere aprobación de los socios.`;
+VIEWS.biblioteca = () => {
+  const tab = sub.bt || "cargos";
+  const tabs = [["cargos", "Cargos y funciones"], ["manual", "Manual de procedimientos"]].map(([k, l]) => `<button data-act="btab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body;
+  if (tab === "cargos") {
+    body = C.AREAS.map(a => { const rs = LIB.ROLES.filter(r => r.area === a); return rs.length ? `<h2>${esc(a)}</h2>` + rs.map(r => `<details class="card prod"><summary><b>${esc(r.name)}</b><span class="small muted">Reporta a: ${esc(r.reportsTo)}</span></summary>
+      <p><i>${esc(r.purpose)}</i></p><b>Funciones</b><ul class="list-plain">${r.duties.map(d => `<li>${esc(d)}</li>`).join("")}</ul>
+      <b>Indicadores</b><p class="small">${esc(r.kpis.join(" · "))}</p><b>Requisitos</b><p class="small">${esc(r.reqs.join(" · "))}</p>
+      <b>Procedimientos</b><p class="small">${r.sops.map(id => { const x = LIB.SOPS.find(s2 => s2.id === id); return x ? `<button class="linkbtn" data-act="btab" data-k="manual" data-open="${x.id}">${esc(x.code + " " + x.title)}</button>` : ""; }).join(" · ")}</p>
+      <div class="row"><button class="btn sm alt" data-act="roleDoc" data-rid="${r.id}">Crear descripción de cargo</button><button class="btn sm alt" data-act="roleProp" data-rid="${r.id}">Añadir a la estructura propuesta</button></div></details>`).join("") : ""; }).join("");
+  } else {
+    body = `<div class="card"><div class="row"><button class="btn sm" data-act="manualDoc">Crear el manual completo en Documentos</button><button class="btn sm alt" data-act="manualPrint">Imprimir o PDF</button></div></div>` + LIB.SOPS.map(x => `<details class="card prod" data-sop="${x.id}" ${sub.sopOpen === x.id ? "open" : ""}><summary><b>${esc(x.code)} · ${esc(x.title)}</b><span class="small muted">${esc(x.area)} · Responsable: ${esc(x.owner)}</span></summary>
+      <p><b>Objetivo:</b> ${esc(x.objective)}</p><b>Procedimiento</b><ol>${x.steps.map(s2 => `<li>${esc(s2)}</li>`).join("")}</ol>
+      <p><b>Límites y criterios:</b> ${esc(x.limits)}</p><b>Registros</b><ul class="list-plain">${x.records.map(r => `<li>${esc(r)}</li>`).join("")}</ul><p><b>Acciones correctivas:</b> ${esc(x.corrective)}</p>
+      <div class="row"><button class="btn sm alt" data-act="sopDoc" data-sid="${x.id}">Copiar a mis documentos para adaptar</button></div></details>`).join("");
+  }
+  return `<h2>Cargos y manual de procedimientos</h2><div class="card"><p class="muted small">Referencias de práctica común en empresas que importan, empacan y distribuyen hierbas frescas. Son borradores: se adaptan a Superior, se validan con cada responsable y con calidad. Crear o cambiar puestos y los cambios técnicos de inocuidad los aprueban los socios.</p></div><div class="tabs">${tabs}</div>${body}`;
+};
+
+/* ---------- asistente (IA) ---------- */
+const chatLog = () => (S.settings.chat ||= []);
+VIEWS.asistente = () => {
+  const msgs = chatLog();
+  const body = msgs.map((m, i) => {
+    if (m.role === "user") return `<div class="msg me">${esc(m.content)}</div>`;
+    const props = [];
+    const txt = m.content.split("\n").filter(l => { const mm = l.match(/^\s*PROPUESTA_TAREA:\s*(.+?)\s*(?:\|\s*(.+))?$/); if (mm) { props.push({ title: mm[1], area: C.AREAS.includes((mm[2] || "").trim()) ? mm[2].trim() : "" }); return false; } return true; }).join("\n").trim();
+    return `<div class="msg ai">${esc(txt)}${props.map((p, j) => `<div class="prop"><span>${esc(p.title)}${p.area ? ` · <span class="muted">${esc(p.area)}</span>` : ""}</span>${(m.added || []).includes(j) ? '<span class="pill g">Añadida</span>' : `<button class="btn sm alt" data-act="aiAdd" data-i="${i}" data-j="${j}" data-title="${esc(p.title)}" data-area="${esc(p.area)}">Añadir como tarea</button>`}</div>`).join("")}<div class="prop"><span class="muted small">¿Te sirve este texto?</span>${m.savedDoc ? '<span class="pill g">Guardado en Documentos</span>' : `<button class="btn sm alt" data-act="aiDoc" data-i="${i}">Guardar como documento</button>`}</div></div>`;
+  }).join("");
+  const off = !sync.on;
+  return `<div class="row between"><h2>Asistente</h2>${msgs.length ? '<button class="btn sm alt" data-act="aiClear">Borrar conversación</button>' : ""}</div>
+  <div class="card"><p class="muted small">Usa Claude Haiku 5.5 y conoce la base de productos de la app. Recibe tus tareas abiertas, decisiones pendientes y riesgos no privados para darte contexto; nunca tus notas privadas. Solo propone: no guarda, no envía y no da nada por aprobado.</p>
+  ${off ? '<p><b>Para usarlo, entra con tu cuenta en Más › Datos.</b></p><button class="btn sm" data-act="go" data-view="datos">Ir a Datos</button>' : ""}</div>
+  <div class="chat">${body || '<div class="empty">Ejemplos: “¿Qué debería priorizar esta semana?”, “Hazme un borrador de procedimiento de recepción de producto”, “Prepárame preguntas para la reunión de mermas”.</div>'}</div>
+  <form data-form="ai" class="mv" style="gap:8px"><textarea name="q" rows="3" placeholder="Escribe tu pregunta" aria-label="Pregunta" required ${off ? "disabled" : ""}></textarea><label class="row small" style="color:var(--ink)"><input type="checkbox" name="web" ${off ? "disabled" : ""}> Buscar en internet (unos centavos más; cita las fuentes)</label><button class="btn" type="submit" ${off ? "disabled" : ""}>Preguntar</button><p class="small muted" id="aiMsg"></p></form>`;
+};
+function aiContext() {
+  const td = today();
+  const tasks = all("task").filter(isOpen).sort((a, b) => (a.due || "9").localeCompare(b.due || "9")).slice(0, 40);
+  const L = [`Hoy: ${td}. Inicio como General Manager: ${start() || "sin fijar"}${dayNumber() >= 1 ? ` (día ${dayNumber()}, semana ${currentWeek()}, fase ${currentPhase()})` : ""}.`, "Tareas abiertas:"];
+  tasks.forEach(t => L.push(`- ${t.title} [${t.area || "sin área"}; ${t.status}; vence ${t.due || "sin fecha"}; responsable ${t.owner || "-"}]${t.blocker ? " Bloqueo: " + t.blocker : ""}`));
+  L.push("Decisiones pendientes de los socios:"); all("approval").filter(a => a.status === "Pendiente").forEach(a => L.push(`- ${a.decision} (decide: ${a.decider || "por definir"})`));
+  L.push("Riesgos y hallazgos abiertos (no privados):"); all("issue").filter(i => !i.private && i.status !== "Cerrado").slice(0, 20).forEach(i => L.push(`- ${i.title} [${i.nature}${i.isRisk ? ", riesgo " + (i.severity || "") : ""}]`));
+  L.push("Indicadores:"); all("kpi").forEach(k => L.push(`- ${k.name}: línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`));
+  L.push("Biblioteca de la app: cargos típicos (" + LIB.ROLES.map(r => r.name).join(", ") + ") y procedimientos base (" + LIB.SOPS.map(x => x.code + " " + x.title).join(", ") + ").");
+  L.push("Base de productos (referencias públicas de almacenamiento óptimo):"); C.PRODUCTS.forEach(p => { const n = get("pn-" + p.id); L.push(`- ${p.name}: ${p.tempC}; HR ${p.rh}; vida ${p.life}; etileno: ${p.ethylene}${n ? `; estándar interno: ${n.internalTemp || "-"}, vida empacado ${n.packedLife || "por validar"}${n.validated ? " (validado)" : ""}` : ""}`); });
+  return L.join("\n");
+}
+async function askAi(q, web) {
+  const log = chatLog(); log.push({ role: "user", content: q }); if (log.length > 40) log.splice(0, log.length - 40); persist(); render();
+  const m = $("#aiMsg"); if (m) m.textContent = "Pensando…";
+  try {
+    const { data, error } = await sync.client.functions.invoke("assistant", { body: { web: !!web, context: aiContext(), messages: log.map(x => ({ role: x.role, content: x.content })) } });
+    let out = data;
+    if (error) { try { out = await error.context.json(); } catch (e) { out = { message: "No se pudo conectar con el asistente." }; } }
+    if (!out || !out.text) { log.pop(); persist(); render(); const mm = $("#aiMsg"); if (mm) mm.textContent = (out && out.message) || "No se pudo obtener respuesta."; const ta = $('form[data-form=ai] textarea'); if (ta) ta.value = q; return; }
+    log.push({ role: "assistant", content: out.text }); persist(); render();
+  } catch (e) { log.pop(); persist(); render(); const mm = $("#aiMsg"); if (mm) mm.textContent = "Sin conexión. Intenta de nuevo."; }
+}
+
+/* ---------- hojas (editores) ---------- */
+function openSheet(html) { $("#sheetBody").innerHTML = html; $("#sheet").hidden = false; const f = $("#sheetBody input:not([type=hidden]),#sheetBody textarea,#sheetBody select,#sheetBody button"); f && f.focus({ preventScroll: true }); }
+function closeSheet() { $("#sheet").hidden = true; $("#sheetBody").innerHTML = ""; document.body.classList.remove("printing"); }
+function confirmSheet(msg, yes) { openSheet(`<h2>¿Confirmas?</h2><p>${esc(msg)}</p><div class="row"><button class="btn warn" data-act="confirmYes">Sí, continuar</button><button class="btn alt" data-act="close">Cancelar</button></div>`); confirmSheet.cb = yes; }
+const sheetHead = (t, extra = "") => `<div class="row between noprint"><h2>${esc(t)}</h2><div class="row">${extra}<button class="btn sm alt" data-act="close">Cerrar</button></div></div>`;
+
+function openStartDate() {
+  openSheet(`${sheetHead("Fecha de inicio")}<form data-form="startDate" class="mv" style="gap:10px"><label>¿Cuándo empiezas (o empezaste) como General Manager?<input type="date" name="d" value="${esc(start() || "2026-12-21")}" required></label><p class="muted small">Las semanas del plan se calculan desde esta fecha. Si ya activaste el plan, las fechas de sus tareas pendientes se ajustan.</p><button class="btn" type="submit">Guardar</button></form>`);
+}
+function taskForm(t) {
+  const steps = (t.steps || []).map((s, i) => `<label class="row" style="color:var(--ink);font-size:15px"><input type="checkbox" data-step="${i}" ${s.done ? "checked" : ""}> ${esc(s.t)}</label>`).join("");
+  openSheet(`${sheetHead(t.createdAt ? "Tarea" : "Nueva tarea")}
+  <form data-form="task" data-id="${t.id}" class="mv" style="gap:10px">
+   ${t.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Título<input name="title" value="${esc(t.title)}" required></label>
+   ${t.purpose ? `<div class="card" style="margin:0"><b>Propósito</b><p>${esc(t.purpose)}</p>${steps ? `<b>Pasos</b><div class="mv" style="gap:4px">${steps}</div>` : ""}${(t.questions || []).length ? `<b>Preguntas útiles</b><ul class="list-plain">${t.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}${(t.data || []).length ? `<b>Datos que necesito</b><ul class="list-plain">${t.data.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+   <div class="grid2">
+    <label>Tipo<select name="type">${opt(["Tarea", "Seguimiento"], t.type)}</select></label>
+    <label>Área<select name="area">${opt(["", ...C.AREAS], t.area)}</select></label>
+    <label>Fase<select name="phase">${opt(C.PHASES.map(p => [p.n, p.n + ". " + p.name]), t.phase || 1)}</select></label>
+    <label>Semana (mes 1)<select name="week">${opt([["", "Según fecha"], 1, 2, 3, 4], t.week || "")}</select></label>
+    <label>Responsable o persona<input name="owner" value="${esc(t.owner)}" list="people"></label>
+    <label>Fecha<input type="date" name="due" value="${esc(t.due)}"></label>
+    <label>Prioridad<select name="priority">${opt(PRIOS, t.priority || "Media")}</select></label>
+    <label>Estado<select name="status">${opt(STATUSES, t.status || "Pendiente")}</select></label>
+    <label>Se repite<select name="recurring">${opt([["", "No"], "Diaria", "Semanal", "Mensual"], t.recurring)}</select></label>
+   </div>
+   <datalist id="people">${[...new Set(all("task").map(x => x.owner).concat(all("person").map(p => p.name)).filter(Boolean))].map(n => `<option value="${esc(n)}">`).join("")}</datalist>
+   <label>Bloqueo (qué lo frena y quién puede destrabarlo)<input name="blocker" value="${esc(t.blocker)}"></label>
+   <label>Próxima acción<input name="next" value="${esc(t.next)}"></label>
+   <label>Criterio de cierre (cómo sé que terminé bien)<input name="closeCriteria" value="${esc(t.closeCriteria)}"></label>
+   <label>Evidencia de cierre (qué quedó hecho, dónde está, quién lo validó)<textarea name="evidence" rows="2">${esc(t.evidence)}</textarea></label>
+   <label>Nota privada (no aparece en informes)<textarea name="privateNote" rows="2">${esc(t.privateNote)}</textarea></label>
+   ${t.sourceMeeting && get(t.sourceMeeting) ? `<p class="muted small">Viene del acuerdo de la reunión “${esc(get(t.sourceMeeting).title)}”.</p>` : ""}
+   <p id="taskMsg" class="late small"></p>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${t.createdAt && isOpen(t) ? '<button class="btn alt" type="button" data-act="finishTask">Guardar y marcar hecha</button>' : ""}${t.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + t.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function newTask(o = {}) { return { id: uid("t"), kind: "task", type: "Tarea", title: "", area: "", phase: currentPhase(), week: "", owner: "Meybeth", due: "", priority: "Media", status: "Pendiente", blocker: "", next: "", evidence: "", closeCriteria: "", steps: [], questions: [], data: [], recurring: "", privateNote: "", ...o }; }
+
+function meetingForm(m) {
+  const ag = (m.agreements || []).map((a, i) => `<div class="item"><div class="body"><b>${esc(a.text)}</b><div class="tags"><span>${esc(a.owner || "Sin responsable")}</span><span>${esc(fmt(a.due))}</span>${a.taskId ? '<span class="pill g">Convertido en tarea</span>' : ""}${a.approvalId ? '<span class="pill y">Enviado a decisión</span>' : ""}</div>
+   ${!a.taskId && !a.approvalId ? `<div class="row" style="margin-top:6px"><button type="button" class="btn sm" data-act="agToTask" data-i="${i}">Convertir en tarea</button><button type="button" class="btn sm alt" data-act="agToApproval" data-i="${i}">Requiere decisión de socios</button><button type="button" class="btn sm warn" data-act="agDel" data-i="${i}">Quitar</button></div>` : ""}</div></div>`).join("");
+  openSheet(`${sheetHead("Reunión")}
+  <form data-form="meeting" data-id="${m.id}" class="mv" style="gap:10px">
+   ${m.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Título<input name="title" value="${esc(m.title)}" required></label>
+   <div class="grid2"><label>Fecha<input type="date" name="date" value="${esc(m.date)}"></label><label>Participantes<input name="attendees" value="${esc(m.attendees)}"></label><label>Área<select name="area">${opt(["", ...C.AREAS], m.area)}</select></label></div>
+   ${(m.agenda || []).length ? `<div class="card" style="margin:0"><b>Agenda</b><ul class="list-plain">${m.agenda.map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+   <label>Notas de la reunión<textarea name="notes" rows="4">${esc(m.notes)}</textarea></label>
+   <label>Nota privada (no aparece en informes)<textarea name="privateNote" rows="2">${esc(m.privateNote)}</textarea></label>
+   <h3>Acuerdos</h3><div>${ag || '<div class="empty">Sin acuerdos todavía.</div>'}</div>
+   <div class="card" style="margin:0"><b>Añadir acuerdo</b><div class="grid2" style="margin-top:6px"><label>Acuerdo<input name="agText" placeholder="Qué se acordó"></label><label>Responsable<input name="agOwner"></label><label>Fecha<input type="date" name="agDue"></label></div><button type="button" class="btn sm alt" data-act="agAdd" style="margin-top:6px">Añadir acuerdo</button></div>
+   <div class="row"><button class="btn" type="submit">Guardar reunión</button>${m.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + m.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function approvalForm(a) {
+  openSheet(`${sheetHead("Decisión y aprobación")}
+  <form data-form="approval" data-id="${a.id}" class="mv" style="gap:10px">
+   ${a.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Decisión que se solicita<input name="decision" value="${esc(a.decision)}" required></label>
+   <label>Opciones (una por línea)<textarea name="options" rows="3">${esc((a.options || []).join("\n"))}</textarea></label>
+   <div class="grid2">
+    <label>Quién debe decidir<input name="decider" value="${esc(a.decider)}" list="deciders" placeholder="Ej.: los cuatro socios"></label>
+    <label>Área<select name="area">${opt(["", ...C.AREAS], a.area)}</select></label>
+    <label>Fecha de seguimiento<input type="date" name="followUp" value="${esc(a.followUp)}"></label>
+    <label>Estado<select name="status">${opt(["Pendiente", "Aprobada", "Aprobada con cambios", "Rechazada", "Aplazada"], a.status || "Pendiente")}</select></label>
+   </div>
+   <datalist id="deciders"><option value="Los cuatro socios"><option value="David"><option value="Socio por definir"></datalist>
+   <label>Decisión tomada y evidencia (quién decidió, cuándo, dónde consta)<textarea name="evidence" rows="3">${esc(a.evidence)}</textarea></label>
+   <label>Contexto o justificación<textarea name="context" rows="3">${esc(a.context)}</textarea></label>
+   <label>Nota privada<textarea name="privateNote" rows="2">${esc(a.privateNote)}</textarea></label>
+   <p class="muted small">Marca una decisión como aprobada solo cuando la hayan tomado quienes corresponde y registres la evidencia.</p>
+   <p id="apMsg" class="late small"></p>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${a.createdAt ? '<button class="btn alt" type="button" data-act="apToTask">Crear tarea de seguimiento</button><button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + a.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function issueForm(i) {
+  openSheet(`${sheetHead("Riesgo o hallazgo")}
+  <form data-form="issue" data-id="${i.id}" class="mv" style="gap:10px">
+   ${i.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Descripción<input name="title" value="${esc(i.title)}" required></label>
+   <div class="grid2">
+    <label>Naturaleza<select name="nature">${opt(["Preocupación reportada", "Hallazgo verificado", "Descartado"], i.nature || "Preocupación reportada")}</select></label>
+    <label>Área<select name="area">${opt(["", ...C.AREAS], i.area)}</select></label>
+    <label>Responsable del área<input name="owner" value="${esc(i.owner)}"></label>
+    <label>Estado<select name="status">${opt(["Abierto", "En atención", "Cerrado"], i.status || "Abierto")}</select></label>
+   </div>
+   <label>Fuente (quién lo reportó o cómo lo viste)<input name="source" value="${esc(i.source)}"></label>
+   <label>Evidencia (necesaria para marcarlo como verificado)<textarea name="evidence" rows="2">${esc(i.evidence)}</textarea></label>
+   <div class="grid2"><label class="row" style="color:var(--ink)"><input type="checkbox" name="isRisk" ${i.isRisk ? "checked" : ""}> Es un riesgo</label>
+    <label>Severidad<select name="severity">${opt(["", "Alta", "Media", "Baja"], i.severity)}</select></label>
+    <label class="row" style="color:var(--ink)"><input type="checkbox" name="escalate" ${i.escalate ? "checked" : ""}> Requiere escalarse a los socios</label>
+    <label class="row" style="color:var(--ink)"><input type="checkbox" name="private" ${i.private ? "checked" : ""}> Privado (fuera de informes)</label></div>
+   <label>Siguiente paso<input name="nextStep" value="${esc(i.nextStep)}"></label>
+   <p id="isMsg" class="late small"></p>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${i.createdAt ? '<button class="btn alt" type="button" data-act="issueToTask">Crear tarea del siguiente paso</button><button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + i.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function kpiForm(k) {
+  const vals = (k.values || []).slice().sort((a, b) => (b.period || "").localeCompare(a.period || ""));
+  openSheet(`${sheetHead("Indicador")}
+  <form data-form="kpi" data-id="${k.id}" class="mv" style="gap:10px">
+   <label>Nombre<input name="name" value="${esc(k.name)}" required></label>
+   <label>Fórmula<input name="formula" value="${esc(k.formula)}"></label>
+   <div class="grid2"><label>Unidad<input name="unit" value="${esc(k.unit)}"></label><label>Fuente<input name="source" value="${esc(k.source)}"></label><label>Período<select name="period">${opt(["Semanal", "Mensual", "Trimestral"], k.period)}</select></label><label>Responsable<input name="owner" value="${esc(k.owner)}"></label>
+   <label>Línea base (vacío = Sin datos)<input name="baseline" inputmode="decimal" value="${esc(k.baseline)}"></label><label>Período de la línea base<input name="baselinePeriod" value="${esc(k.baselinePeriod)}" placeholder="Ej.: dic 2026"></label></div>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" name="validated" ${k.validated ? "checked" : ""}> Fórmula validada con los socios</label>
+   <h3>Valores registrados</h3>
+   <table><thead><tr><th>Período</th><th>Valor</th><th>Nota</th><th></th></tr></thead><tbody>${vals.map(v => `<tr><td>${esc(v.period)}</td><td>${v.value === "" ? "Sin datos" : esc(v.value)}</td><td>${esc(v.note)}</td><td><button type="button" class="btn sm warn" data-act="kvDel" data-vid="${v.id}">Quitar</button></td></tr>`).join("") || '<tr><td colspan="4" class="muted">Sin datos</td></tr>'}</tbody></table>
+   <div class="grid2"><label>Período<input name="vPeriod" placeholder="Ej.: 2027-01"></label><label>Valor<input name="vValue" inputmode="decimal"></label><label>Nota<input name="vNote"></label></div>
+   <button type="button" class="btn sm alt" data-act="kvAdd">Añadir valor</button>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${k.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + k.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function incidentForm(i) {
+  const cl = (i.claims || []).map(c => `<tr><td>${esc(fmt(c.date))}</td><td>${esc(c.desc)}</td><td><button type="button" class="btn sm warn" data-act="subDel" data-list="claims" data-sid="${c.id}">Quitar</button></td></tr>`).join("");
+  const cr = (i.credits || []).map(c => `<tr><td>${esc(fmt(c.date))}</td><td>${money(c.amount)}</td><td>${esc(c.ref)}</td><td><button type="button" class="btn sm warn" data-act="subDel" data-list="credits" data-sid="${c.id}">Quitar</button></td></tr>`).join("");
+  openSheet(`${sheetHead("Incidente")}
+  <form data-form="incident" data-id="${i.id}" class="mv" style="gap:10px">
+   ${i.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Descripción<input name="title" value="${esc(i.title)}" required></label>
+   <div class="grid2"><label>Fecha<input type="date" name="date" value="${esc(i.date)}"></label><label>Cliente<input name="customer" value="${esc(i.customer)}"></label><label>Producto<input name="product" value="${esc(i.product)}"></label>
+   <label>Causa<select name="cause">${opt(["", "Origen", "Recepción", "Producción o empaque", "Transporte", "Cliente", "Por determinar"], i.cause)}</select></label><label>Área<select name="area">${opt(["", ...C.AREAS], i.area)}</select></label><label>Estado<select name="status">${opt(["Abierto", "Cerrado"], i.status || "Abierto")}</select></label></div>
+   <h3>Reclamos</h3><table><tbody>${cl || '<tr><td class="muted">Sin reclamos</td></tr>'}</tbody></table>
+   <div class="grid2"><label>Fecha<input type="date" name="cDate"></label><label>Qué reclamó el cliente<input name="cDesc"></label></div><button type="button" class="btn sm alt" data-act="subAdd" data-list="claims">Añadir reclamo</button>
+   <h3>Créditos</h3><table><tbody>${cr || '<tr><td class="muted">Sin créditos</td></tr>'}</tbody></table>
+   <div class="grid2"><label>Fecha<input type="date" name="kDate"></label><label>Monto (USD)<input name="kAmount" inputmode="decimal"></label><label>Referencia<input name="kRef"></label></div><button type="button" class="btn sm alt" data-act="subAdd" data-list="credits">Añadir crédito</button>
+   <p class="muted small">Pérdida del incidente: ${(i.credits || []).length ? money(incLoss(i)) : "Sin datos"} (solo créditos).</p>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${i.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + i.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function oppForm(o) {
+  const lv = ["Sin evaluar", "Baja", "Media", "Alta"];
+  openSheet(`${sheetHead("Oportunidad")}
+  <form data-form="opp" data-id="${o.id}" class="mv" style="gap:10px">
+   ${o.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <label>Nombre o descripción<input name="name" value="${esc(o.name)}" required></label>
+   <div class="grid2"><label>Tipo<select name="type">${opt(["Comercial", "Abastecimiento", "Transporte"], o.type)}</select></label><label>Contraparte<select name="party">${opt(["Productor", "Importador", "Distribuidor", "Comprador", "Transportista", "Otro"], o.party)}</select></label><label>Estado<select name="status">${opt(["Idea", "En evaluación", "Presentada a socios", "Descartada"], o.status)}</select></label>
+   <label>Margen<select name="margin">${opt(lv, o.margin)}</select></label><label>Capacidad<select name="capacity">${opt(lv, o.capacity)}</select></label><label>Calidad<select name="quality">${opt(lv, o.quality)}</select></label><label>Confiabilidad<select name="reliability">${opt(lv, o.reliability)}</select></label></div>
+   <div class="grid2"><label>Próxima acción<input name="nextAction" value="${esc(o.nextAction)}"></label><label>Fecha<input type="date" name="nextDate" value="${esc(o.nextDate)}"></label></div>
+   <label>Notas<textarea name="notes" rows="3">${esc(o.notes)}</textarea></label>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${o.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + o.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+function personForm(p) {
+  const sc = scen(p);
+  const others = people(sc).filter(x => x.id !== p.id);
+  const bossOpts = [["", "Por definir"], ["socios", "Socios (reporta directo a la junta)"], ...others.map(x => [x.id, (x.vacancy ? "Vacante" : x.name) + (x.role ? " · " + x.role : "")])];
+  openSheet(`${sheetHead(p.vacancy ? "Vacante" : "Persona")}
+  <form data-form="person" data-id="${p.id}" class="mv" style="gap:10px">
+   ${p.demo ? '<span class="pill y">DEMO</span>' : ""}
+   <div class="grid2"><label>${p.vacancy ? "Nombre del puesto" : "Nombre"}<input name="name" value="${esc(p.name)}" required></label><label>Cargo<input name="role" value="${esc(p.role)}"></label><label>Área<select name="area">${opt(C.AREAS, p.area)}</select></label>
+   <label>Estado<select name="status">${opt(["Actual, por confirmar", "Actual, confirmado", "Propuesta"], p.status)}</select></label>
+   <label>Reporta a<select name="reportsToId">${opt(bossOpts, p.reportsToId || "")}</select></label>
+   <label class="row" style="color:var(--ink)"><input type="checkbox" name="vacancy" ${p.vacancy ? "checked" : ""}> Es una vacante (puesto por cubrir)</label></div>
+   ${p.reportsTo && !p.reportsToId ? `<p class="small muted">Anotado antes: reporta a “${esc(p.reportsTo)}”. Elige a la persona en la lista.</p>` : ""}
+   <p class="small muted">Si cambias el estado entre Actual y Propuesta, vuelve a elegir a quién reporta.</p>
+   <div class="row"><select name="catRole" aria-label="Cargo del catálogo" style="flex:1">${opt([["", "Tomar funciones de un cargo típico…"], ...LIB.ROLES.map(r => [r.id, r.name])], "")}</select><button class="btn sm alt" type="button" data-act="roleFill">Copiar funciones</button></div>
+   <label>Responsabilidades (una por línea)<textarea name="duties" rows="4">${esc(p.duties)}</textarea></label>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${p.createdAt ? `<button class="btn alt sm" type="button" data-act="personDoc" data-id="${p.id}">Crear descripción de cargo</button>${p.vacancy ? `<button class="btn alt sm" type="button" data-act="startHiring" data-id="${p.id}">Iniciar contratación</button>` : ""}<button class="btn warn sm" type="button" data-act="deleteRec" data-id="${p.id}">Eliminar</button>` : ""}</div>
+  </form>`);
+}
+function docForm(d) {
+  openSheet(`${sheetHead("Documento", '<button class="btn sm alt" type="button" data-act="copyDoc">Copiar texto</button>')}
+  <form data-form="doc" data-id="${d.id}" class="mv" style="gap:10px">
+   <label>Título<input name="title" value="${esc(d.title)}" required></label>
+   <div class="grid2"><label>Área<select name="area">${opt(["", ...C.AREAS], d.area)}</select></label><label>Estado<select name="status">${opt(["Borrador", "En revisión", "Pendiente de aprobación", "Aprobado (ver evidencia)"], d.status)}</select></label><label class="row" style="color:var(--ink)"><input type="checkbox" name="private" ${d.private ? "checked" : ""}> Privado</label></div>
+   <label>Contenido<textarea name="content" rows="14">${esc(d.content)}</textarea></label>
+   <div class="row"><button class="btn" type="submit">Guardar</button>${d.createdAt ? '<button class="btn warn sm" type="button" data-act="deleteRec" data-id="' + d.id + '">Eliminar</button>' : ""}</div>
+  </form>`);
+}
+
+function whereStart() {
+  if (!start()) { openStartDate(); return; }
+  if (!all("task").some(t => t.planKey)) { openSheet(`${sheetHead("¿Por dónde empiezo?")}<p>Activa el plan del primer mes. Te dejo 15 tareas guiadas por semana.</p><button class="btn" data-act="activatePlan">Activar plan</button>`); return; }
+  const blockedMine = all("task").filter(t => t.status === "Bloqueada");
+  const pr = dayPriorities()[0];
+  const ap = all("approval").filter(a => a.status === "Pendiente" && a.followUp && a.followUp <= today())[0];
+  let html = "";
+  if (pr) {
+    const t = pr.t;
+    html += `<div class="card hl"><span class="muted">Empieza por</span><h3>${esc(t.title)}</h3><p class="why">${esc(pr.reason)}</p>
+     ${firstStep(t) ? `<p><b>Paso concreto ahora:</b> ${esc(firstStep(t))}</p>` : ""}
+     ${(t.data || []).length ? `<p class="small"><b>Ten a mano:</b> ${esc(t.data.join("; "))}</p>` : ""}
+     ${(t.questions || []).length ? `<p class="small"><b>Pregunta clave:</b> ${esc(t.questions[0])}</p>` : ""}
+     ${t.closeCriteria ? `<p class="small"><b>Sabrás que terminaste cuando:</b> ${esc(t.closeCriteria)}</p>` : ""}
+     <button class="btn sm" data-act="editTask" data-id="${t.id}">Abrir tarea</button></div>`;
+  } else html += `<p>No hay tareas abiertas. Revisa la guía o crea una tarea.</p>`;
+  if (ap) html += `<div class="card"><b>Seguimiento con los socios:</b> ${esc(ap.decision)} (decide ${esc(ap.decider || "por definir")}).</div>`;
+  if (blockedMine.length) html += `<div class="card"><b>Destraba primero si puedes:</b> ${esc(blockedMine[0].title)}. ${esc(blockedMine[0].blocker || "")}</div>`;
+  openSheet(sheetHead("¿Por dónde empiezo?") + html);
+}
+function closeDay() {
+  const td = today();
+  const done = all("task").filter(t => t.doneAt === td);
+  const open = dayPriorities();
+  const sug = open[0] ? (firstStep(open[0].t) ? `${open[0].t.title}: ${firstStep(open[0].t)}` : open[0].t.title) : "";
+  const log = all("daylog").find(l => l.date === td);
+  openSheet(`${sheetHead("Cerrar el día")}
+   <h3>Qué avancé hoy</h3>${done.map(t => `<p>✓ ${esc(t.title)}</p>`).join("") || '<p class="empty">No marcaste tareas como hechas hoy.</p>'}
+   <h3>Qué quedó abierto</h3>${open.map(x => `<p>• ${esc(x.t.title)} <span class="muted small">(${esc(x.t.status)})</span></p>`).join("") || '<p class="empty">Nada abierto en tus prioridades.</p>'}
+   <form data-form="daylog" class="mv" style="gap:10px"><label>Primer paso de mañana<input name="firstStep" value="${esc(log ? log.firstStep : sug)}"></label><label>Nota privada del día<textarea name="note" rows="3">${esc(log ? log.note : "")}</textarea></label><button class="btn" type="submit">Cerrar el día</button></form>`);
+}
+
+/* ---------- informes ---------- */
+function buildReport(kind, inclPrivate) {
+  const td = today();
+  const [from, to, title] = kind === "dia30" ? [start(), addDays(start(), 29), "Informe del día 30"] : [addDays(td, -6), td, "Resumen semanal"];
+  const inP = d => d && d >= from && d <= to;
+  const tasks = all("task").filter(t => !t.demo || true);
+  const done = tasks.filter(t => t.status === "Hecha" && inP(t.doneAt));
+  const issues = all("issue").filter(i => inclPrivate || !i.private);
+  const verified = issues.filter(i => i.nature === "Hallazgo verificado" && (kind === "dia30" || inP((i.updatedAt || "").slice(0, 10))));
+  const toVerify = issues.filter(i => i.nature === "Preocupación reportada");
+  const risks = issues.filter(i => i.isRisk && i.status !== "Cerrado");
+  const pend = all("approval").filter(a => a.status === "Pendiente");
+  const decided = all("approval").filter(a => a.status !== "Pendiente" && inP((a.updatedAt || "").slice(0, 10)));
+  const nextSteps = tasks.filter(t => isOpen(t) && t.priority === "Alta" && (!t.due || t.due <= addDays(to, 14))).sort((a, b) => (a.due || "9").localeCompare(b.due || "9")).slice(0, 8);
+  const blocked = tasks.filter(t => t.status === "Bloqueada");
+  const kpis = all("kpi");
+  const inc = all("incident").filter(i => kind === "dia30" ? true : inP(i.date));
+  const li = (arr, f) => arr.length ? `<ul class="list-plain">${arr.map(x => `<li>${f(x)}</li>`).join("")}</ul>` : '<p class="empty">Sin registros.</p>';
+  const demoNote = [...done, ...verified, ...risks, ...pend].some(x => x.demo) ? '<p><b>Aviso:</b> este informe incluye datos de demostración (marcados DEMO).</p>' : "";
+  let html = `<div class="report" id="reportBox"><h2>Superior Herbs · ${title}</h2><p>Período: ${esc(fmtLong(from))} al ${esc(fmtLong(to))}<br>Preparado por: General Manager</p>${demoNote}
+   <h3>Avances</h3>${li(done, t => `${t.demo ? "[DEMO] " : ""}${esc(t.title)}${t.evidence ? ` — <i>Evidencia:</i> ${esc(t.evidence)}` : ""}`)}
+   <h3>Hechos verificados</h3>${li(verified, i => `${i.demo ? "[DEMO] " : ""}${esc(i.title)}${i.evidence ? ` — <i>Evidencia:</i> ${esc(i.evidence)}` : ""}`)}
+   ${toVerify.length ? `<p class="small">Hay ${toVerify.length} preocupaciones reportadas pendientes de verificar; no se incluyen como hechos.</p>` : ""}
+   <h3>Indicadores</h3>${kpis.length ? `<table><thead><tr><th>Indicador</th><th>Línea base</th><th>Último valor</th><th>Estado</th></tr></thead><tbody>${kpis.map(k => { const l = (k.values || []).slice().sort((a, b) => (b.period || "").localeCompare(a.period || ""))[0]; return `<tr><td>${esc(k.name)}<br><span class="small">${esc(k.formula)}</span></td><td>${k.baseline === "" || k.baseline == null ? "Sin datos" : esc(k.baseline + " " + k.unit)}</td><td>${l && l.value !== "" ? esc(l.value + " " + k.unit + " (" + l.period + ")") : "Sin datos"}</td><td>${k.validated ? "Validado" : "Por validar"}</td></tr>`; }).join("")}</tbody></table>` : '<p class="empty">Sin indicadores.</p>'}
+   <h3>Reclamos y créditos</h3>${inc.length ? `<p>${inc.length} incidentes · ${inc.reduce((s, i) => s + (i.claims || []).length, 0)} reclamos · pérdida por créditos: ${inc.some(i => (i.credits || []).length) ? money(inc.reduce((s, i) => s + incLoss(i), 0)) : "Sin datos"}</p>` : '<p class="empty">Sin registros.</p>'}
+   <h3>Riesgos</h3>${li(risks, i => `${i.demo ? "[DEMO] " : ""}${esc(i.title)} (${esc(i.severity || "sin severidad")})${i.escalate ? " — <b>requiere escalarse</b>" : ""}${i.nextStep ? ` — Siguiente paso: ${esc(i.nextStep)}` : ""}`)}
+   <h3>Bloqueos</h3>${li(blocked, t => `${esc(t.title)}${t.blocker ? " — " + esc(t.blocker) : ""}`)}
+   <h3>Decisiones pendientes de los socios</h3>${li(pend, a => `${a.demo ? "[DEMO] " : ""}${esc(a.decision)} — decide: ${esc(a.decider || "por definir")}${a.followUp ? ", seguimiento " + esc(fmt(a.followUp)) : ""}`)}
+   <h3>Decisiones registradas en el período</h3>${li(decided, a => `${esc(a.decision)}: ${esc(a.status)}${a.evidence ? " — " + esc(a.evidence) : ""}`)}
+   <h3>Próximos pasos</h3>${li(nextSteps, t => `${esc(t.title)}${t.due ? " (" + esc(fmt(t.due)) + ")" : ""}${t.owner ? " — " + esc(t.owner) : ""}`)}`;
+  if (inclPrivate) {
+    const pn = [...all("task").filter(t => t.privateNote).map(t => `${t.title}: ${t.privateNote}`), ...all("meeting").filter(m => m.privateNote).map(m => `${m.title}: ${m.privateNote}`), ...all("approval").filter(a => a.privateNote).map(a => `${a.decision}: ${a.privateNote}`), ...all("daylog").filter(l => l.note && inP(l.date)).map(l => `${fmt(l.date)}: ${l.note}`), ...all("issue").filter(i => i.private).map(i => `${i.title}`)];
+    html += `<h3>Notas privadas (solo para ti)</h3>${li(pn, x => esc(x))}`;
+  }
+  return html + "</div>";
+}
+function openReport(kind, inclPrivate = false) {
+  openSheet(`${sheetHead("Vista previa", `<button class="btn sm" data-act="printReport">Imprimir o PDF</button><button class="btn sm alt" data-act="copyReport">Copiar texto</button>`)}
+   <label class="row noprint" style="color:var(--ink);margin:8px 0"><input type="checkbox" data-act="togglePrivate" data-k="${kind}" ${inclPrivate ? "checked" : ""}> Incluir mis notas privadas (desactivado por defecto)</label>
+   ${inclPrivate ? '<p class="late small noprint">Atención: esta vista incluye tus notas privadas. No la compartas con los socios.</p>' : ""}
+   ${buildReport(kind, inclPrivate)}`);
+}
+
+/* ---------- CSV y respaldo ---------- */
+function download(name, text, type) {
+  const blob = new Blob([text], { type }); const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const csvCell = v => { const s = Array.isArray(v) ? v.map(x => typeof x === "object" ? (x.t || x.text || JSON.stringify(x)) : x).join(" | ") : (v ?? ""); return /[",\n;]/.test(String(s)) ? `"${String(s).replace(/"/g, '""')}"` : String(s); };
+const CSV_COLS = {
+  task: ["title", "type", "area", "phase", "week", "owner", "due", "priority", "status", "blocker", "next", "closeCriteria", "evidence", "recurring", "doneAt"],
+  approval: ["decision", "options", "decider", "area", "followUp", "status", "evidence", "context"],
+  issue: ["title", "nature", "area", "owner", "status", "source", "evidence", "isRisk", "severity", "escalate", "nextStep"],
+  kpi: ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated"],
+  opp: ["name", "type", "party", "status", "margin", "capacity", "quality", "reliability", "nextAction", "nextDate"],
+  person: ["name", "role", "area", "reportsToName", "status", "vacancy", "duties"]
+};
+function exportCsv(kind) {
+  let rows, cols;
+  if (kind === "meeting") { cols = ["reunion", "fecha", "acuerdo", "responsable", "fecha_acuerdo", "convertido"]; rows = all("meeting").flatMap(m => (m.agreements || []).map(a => ({ reunion: m.title, fecha: m.date, acuerdo: a.text, responsable: a.owner, fecha_acuerdo: a.due, convertido: a.taskId ? "Tarea" : a.approvalId ? "Decisión" : "" }))); }
+  else if (kind === "incident") { cols = ["incidente", "fecha", "cliente", "producto", "causa", "tipo", "fecha_registro", "detalle", "monto_usd"]; rows = all("incident").flatMap(i => [...(i.claims || []).map(c => ({ incidente: i.title, fecha: i.date, cliente: i.customer, producto: i.product, causa: i.cause, tipo: "Reclamo", fecha_registro: c.date, detalle: c.desc, monto_usd: "" })), ...(i.credits || []).map(c => ({ incidente: i.title, fecha: i.date, cliente: i.customer, producto: i.product, causa: i.cause, tipo: "Crédito", fecha_registro: c.date, detalle: c.ref, monto_usd: c.amount }))]); }
+  else if (kind === "person") { cols = CSV_COLS.person; rows = all("person").map(p => ({ ...p, reportsToName: p.reportsToId === "socios" ? "Socios" : p.reportsToId ? ((get(p.reportsToId) || {}).name || "") : (p.reportsTo || ""), vacancy: p.vacancy ? "sí" : "" })); }
+  else { cols = CSV_COLS[kind]; rows = all(kind); }
+  cols = [...cols, "demo"];
+  const text = "\ufeff" + cols.join(",") + "\n" + rows.map(r => cols.map(c => csvCell(c === "demo" ? (r.demo ? "sí" : "") : r[c])).join(",")).join("\n");
+  download(`superior-herbs-${kind}-${today()}.csv`, text, "text/csv;charset=utf-8");
+  toast("CSV descargado.");
+}
+function backup() {
+  const items = Object.values(S.items).filter(r => !r.demo);
+  download(`meygm-respaldo-${today()}.json`, JSON.stringify({ app: "superior-herbs-mi-gestion", v: 1, exportedAt: now(), settings: { startDate: S.settings.startDate }, items }, null, 1), "application/json");
+  toast("Respaldo descargado.");
+}
+function restore(file) {
+  const r = new FileReader();
+  r.onload = () => {
+    let data; try { data = JSON.parse(r.result); } catch (e) { toast("El archivo no es un respaldo válido."); return; }
+    if (data.app !== "superior-herbs-mi-gestion" || !Array.isArray(data.items)) { toast("El archivo no es un respaldo de MeyGM."); return; }
+    confirmSheet(`Se restaurarán ${data.items.length} registros. Los que ya existan se reemplazan solo si el respaldo es más reciente. No se borra nada más.`, () => {
+      let n = 0;
+      data.items.forEach(it => { const cur = S.items[it.id]; if (!cur || (it.updatedAt || "") > (cur.updatedAt || "")) { S.items[it.id] = it; S.dirty[it.id] = true; n++; } });
+      if (data.settings && data.settings.startDate && !S.settings.startDate) S.settings.startDate = data.settings.startDate;
+      persist(); schedulePush(); render(); toast(`Restaurados ${n} registros.`);
+    });
+  };
+  r.readAsText(file);
+}
+
+/* ---------- demostración ---------- */
+function demoLoad() {
+  if (Object.values(S.items).some(r => r.demo && !r.deleted)) { toast("Los datos de demostración ya están cargados."); return; }
+  const td = today(); const D = o => ({ ...o, demo: true });
+  const m = { id: uid("m"), kind: "meeting", title: "Coordinación ventas–operaciones (ejemplo)", date: td, attendees: "Ventas, producción", area: "Ventas y atención al cliente", agenda: C.MEETING_TEMPLATES[0].agenda, notes: "Ejemplo ficticio.", privateNote: "", agreements: [{ id: uid("a"), text: "Confirmar pedidos del día antes de las 7:00", owner: "Ventas", due: addDays(td, 1) }, { id: uid("a"), text: "Revisar con producción la sustitución de un producto", owner: "Producción", due: addDays(td, 2) }] };
+  [newTask({ title: "Ejemplo: revisar el registro de temperaturas de la cámara", area: "Logística y cadena de frío", due: td, priority: "Alta", demo: true }),
+   newTask({ title: "Ejemplo: dar seguimiento a la lista de datos con administración", type: "Seguimiento", owner: "Administración", due: td, demo: true }),
+   newTask({ title: "Ejemplo: definir horario de recepción", area: "Almacén e inventario", status: "Bloqueada", blocker: "Falta saber el horario de llegada de los proveedores", due: addDays(td, 2), demo: true }),
+   D({ id: uid("p"), kind: "approval", decision: "Ejemplo: probar durante dos semanas una reunión diaria de 10 minutos", options: ["Aprobar la prueba", "Aplazar"], decider: "Los cuatro socios", area: "Ventas y atención al cliente", followUp: addDays(td, 3), status: "Pendiente", evidence: "", context: "Ejemplo ficticio." }),
+   D({ id: uid("i"), kind: "issue", title: "Ejemplo: reportan retrasos en la carga de la tarde", nature: "Preocupación reportada", area: "Logística y cadena de frío", source: "Conversación con un colaborador", isRisk: true, severity: "Media", escalate: false, status: "Abierto", nextStep: "Observar dos cargas y anotar horarios" }),
+   D({ id: uid("c"), kind: "incident", title: "Ejemplo: cliente reporta producto con hojas dañadas", date: td, customer: "Cliente ficticio", product: "Producto ficticio", cause: "Por determinar", status: "Abierto", claims: [{ id: uid("x"), date: td, desc: "Reclamo de calidad (ejemplo)" }], credits: [{ id: uid("x"), date: td, amount: 50, ref: "Ejemplo" }] }),
+   D({ id: uid("o"), kind: "opp", name: "Ejemplo: proveedor alterno de transporte refrigerado", type: "Transporte", party: "Transportista", status: "Idea", margin: "Sin evaluar", capacity: "Sin evaluar", quality: "Sin evaluar", reliability: "Sin evaluar", nextAction: "Pedir referencias", nextDate: addDays(td, 5) }),
+   ...(() => { const gm = uid("h"), pr = uid("h"); return [
+     D({ id: gm, kind: "person", name: "Ejemplo: Gerencia general", role: "General Manager", area: "Dirección y socios", reportsToId: "socios", status: "Actual, por confirmar", duties: "Coordinar la operación\nReportar a los socios" }),
+     D({ id: pr, kind: "person", name: "Ejemplo: Responsable de producción", role: "Supervisión", area: "Producción, empaque y etiquetado", reportsToId: gm, status: "Actual, por confirmar", duties: "Programar el empaque del día\nControlar mermas" }),
+     D({ id: uid("h"), kind: "person", name: "Ejemplo: Ventas", role: "Ejecutivo de ventas", area: "Ventas y atención al cliente", reportsToId: gm, status: "Actual, por confirmar", duties: "Tomar pedidos\nControlar mermas" }),
+     D({ id: uid("h"), kind: "person", name: "Puesto por cubrir", role: "Coordinación de calidad", area: "Calidad e inocuidad", reportsToId: "", vacancy: true, status: "Propuesta", duties: "Programa de inocuidad y PrimusGFS" })]; })(),
+   D(m)
+  ].forEach(put);
+  toast("Datos de demostración cargados."); render();
+}
+function demoClear() { Object.keys(S.items).forEach(id => { if (S.items[id].demo) delete S.items[id]; }); persist(); toast("Datos de demostración borrados."); render(); }
+
+/* ---------- sincronización (Supabase) ---------- */
+const sync = { on: false, client: null, user: null, email: "", timer: null, busy: false };
+const SB_LIB = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js";
+function loadSb() { /* solo se descarga cuando eliges sincronizar */
+  if (window.supabase) return Promise.resolve(true);
+  return new Promise(res => { const s = document.createElement("script"); s.src = SB_LIB; s.onload = () => res(true); s.onerror = () => res(false); document.head.appendChild(s); });
+}
+function sbClient() { if (!sync.client && window.supabase) sync.client = window.supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, storageKey: "shmg.auth" } }); return sync.client; }
+async function initSync() {
+  if (!S.settings.syncWanted) return;
+  await loadSb(); const c = sbClient(); if (!c) return;
+  const { data } = await c.auth.getSession();
+  if (data.session) await afterLogin(data.session.user);
+}
+async function afterLogin(user) {
+  const c = sbClient();
+  const { data: own, error } = await c.from("app_owners").select("user_id").eq("user_id", user.id).maybeSingle();
+  if (error || !own) { sync.on = false; toast("Tu cuenta existe pero aún no está activada para sincronizar."); const m = $("#loginMsg"); if (m) m.textContent = "Cuenta creada. Falta activarla: pídeselo a Claude en el hilo del proyecto."; render(); return; }
+  sync.on = true; sync.user = user; sync.email = user.email || "";
+  setSetting("syncWanted", true);
+  Object.values(S.items).forEach(r => { if (!r.demo) S.dirty[r.id] = true; });
+  await pull(); await push(); render();
+}
+function schedulePush() { if (!sync.on) return; clearTimeout(sync.timer); sync.timer = setTimeout(push, 800); }
+async function push() {
+  if (!sync.on || sync.busy) return; const ids = Object.keys(S.dirty); if (!ids.length) return;
+  sync.busy = true;
+  const rows = ids.map(id => S.items[id]).filter(r => r && !r.demo).map(r => ({ id: r.id, user_id: sync.user.id, kind: r.kind, data: r, deleted: !!r.deleted, updated_at: r.updatedAt }));
+  const { error } = await sync.client.from("items").upsert(rows, { onConflict: "user_id,id" });
+  sync.busy = false;
+  if (error) { toast("No se pudo sincronizar. Se reintentará."); setTimeout(push, 15000); return; }
+  ids.forEach(id => delete S.dirty[id]); persist();
+}
+async function pull() {
+  if (!sync.on) return;
+  let q = sync.client.from("items").select("id,kind,data,deleted,updated_at").order("updated_at", { ascending: true }).limit(5000);
+  if (S.settings.lastPull) q = q.gt("updated_at", S.settings.lastPull);
+  const { data, error } = await q; if (error) { toast("No se pudieron traer los datos."); return; }
+  let changed = 0, last = S.settings.lastPull;
+  data.forEach(row => { const cur = S.items[row.id]; const ru = row.data.updatedAt || row.updated_at; if (!cur || ru > (cur.updatedAt || "")) { S.items[row.id] = { ...row.data, deleted: row.deleted }; changed++; } if (!last || row.updated_at > last) last = row.updated_at; });
+  S.settings.lastPull = last; persist(); if (changed) render();
+}
+
+/* ---------- eventos ---------- */
+function formData(form) { const o = {}; new FormData(form).forEach((v, k) => { o[k] = typeof v === "string" ? v.trim() : v; }); form.querySelectorAll("input[type=checkbox][name]").forEach(c => o[c.name] = c.checked); return o; }
+function editing(kind) { const f = $(`#sheetBody form[data-form="${kind}"]`); return f ? (get(f.dataset.id) || f._draft) : null; }
+
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-act]"); if (!b) { if (e.target.id === "sheet") closeSheet(); return; }
+  const a = b.dataset.act, id = b.dataset.id;
+  if (b.tagName === "INPUT" && b.type === "file") return;
+  switch (a) {
+    case "go": go(b.dataset.view); break;
+    case "aiDoc": { const msg = chatLog()[Number(b.dataset.i)]; const q = chatLog()[Number(b.dataset.i) - 1]; const content = msg.content.split("\n").filter(l => !/^\s*PROPUESTA_TAREA:/.test(l)).join("\n").trim(); put({ id: uid("d"), kind: "doc", title: "Borrador: " + ((q && q.content) || "asistente").slice(0, 60), area: "", status: "Borrador", private: false, content }); msg.savedDoc = true; persist(); render(); toast("Guardado como borrador en Documentos."); break; }
+    case "btab": sub.bt = b.dataset.k; if (b.dataset.open) sub.sopOpen = b.dataset.open; render(); if (b.dataset.open) { const d = document.querySelector(`[data-sop="${b.dataset.open}"]`); d && d.scrollIntoView(); } break;
+    case "roleDoc": { const r = LIB.ROLES.find(x => x.id === b.dataset.rid); const d = put({ id: uid("d"), kind: "doc", title: "Descripción de cargo: " + r.name, area: r.area, status: "Borrador", private: false, content: roleText(r) }); docForm(d); toast("Borrador creado en Documentos."); break; }
+    case "roleProp": { const r = LIB.ROLES.find(x => x.id === b.dataset.rid); put({ id: uid("h"), kind: "person", name: "Por asignar", role: r.name, area: r.area, reportsToId: "", vacancy: false, status: "Propuesta", duties: r.duties.join("\n") }); toast("Puesto añadido a la propuesta. Elige a quién reporta en Estructura."); break; }
+    case "sopDoc": { const x = LIB.SOPS.find(y => y.id === b.dataset.sid); const d = put({ id: uid("d"), kind: "doc", title: x.code + " " + x.title, area: x.area, status: "Borrador", private: false, content: sopText(x) }); docForm(d); toast("Procedimiento copiado a Documentos."); break; }
+    case "manualDoc": { const d = put({ id: uid("d"), kind: "doc", title: "Manual de procedimientos (borrador)", area: "", status: "Borrador", private: false, content: "MANUAL DE PROCEDIMIENTOS · SUPERIOR HERBS\nBorrador de referencia para adaptar y validar.\n\nÍNDICE\n" + LIB.SOPS.map(x => x.code + " " + x.title).join("\n") + "\n\n" + LIB.SOPS.map(sopText).join("\n\n----------------------------------------\n\n") }); docForm(d); toast("Manual creado en Documentos."); break; }
+    case "manualPrint": openSheet(`${sheetHead("Manual de procedimientos", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Manual de procedimientos · Superior Herbs</h2><p class="small">Borrador de referencia para adaptar y validar. ${esc(fmtLong(today()))}</p><h3>Índice</h3><ol>${LIB.SOPS.map(x => `<li>${esc(x.code + " " + x.title)}</li>`).join("")}</ol>${LIB.SOPS.map(x => `<h3>${esc(x.code + " · " + x.title)}</h3><p class="small">Área: ${esc(x.area)} · Responsable: ${esc(x.owner)}</p><p><b>Objetivo:</b> ${esc(x.objective)}</p><ol>${x.steps.map(s2 => `<li>${esc(s2)}</li>`).join("")}</ol><p><b>Límites:</b> ${esc(x.limits)}</p><p><b>Registros:</b> ${esc(x.records.join("; "))}</p><p><b>Acciones correctivas:</b> ${esc(x.corrective)}</p>`).join("")}</div>`); break;
+    case "roleFill": { const f = b.closest("form"); const r = LIB.ROLES.find(x => x.id === f.catRole.value); if (!r) break; if (!f.role.value) f.role.value = r.name; f.duties.value = r.duties.join("\n"); toast("Funciones copiadas. Ajústalas a la persona."); break; }
+    case "ptab": sub.pt = b.dataset.k; render(); break;
+    case "editProdNote": prodNoteForm(b.dataset.pid); break;
+    case "prodTask": { const p = C.PRODUCTS.find(x => x.id === b.dataset.pid); put(newTask({ title: "Prueba de vida útil: " + p.name, area: "Calidad e inocuidad", priority: "Media", closeCriteria: "Informe con días de vida útil por empaque y temperatura, aprobado por calidad", next: "Definir lotes, empaque, temperatura y criterios de evaluación diaria", steps: ["Definir lotes, empaque y temperatura de la prueba", "Evaluar a diario color, aroma, hojas amarillas, pudrición y pérdida de agua", "Registrar el día en que deja de ser vendible", "Comparar con la referencia y proponer el estándar interno"].map(t => ({ t, done: false })) })); toast("Tarea creada en Calidad e inocuidad."); break; }
+    case "aiClear": S.settings.chat = []; persist(); render(); break;
+    case "aiAdd": { const t = put(newTask({ title: b.dataset.title, area: b.dataset.area })); const msg = chatLog()[Number(b.dataset.i)]; (msg.added ||= []).push(Number(b.dataset.j)); persist(); render(); toast("Tarea añadida. Revísala en Tareas."); break; }
+    case "close": closeSheet(); break;
+    case "confirmYes": { const cb = confirmSheet.cb; closeSheet(); cb && cb(); break; }
+    case "startDate": openStartDate(); break;
+    case "activatePlan": closeSheet(); activatePlan(); break;
+    case "whereStart": whereStart(); break;
+    case "closeDay": closeDay(); break;
+    case "weekSel": sub.week = Number(b.dataset.w); render(); break;
+    case "toggleTask": { const t = get(id); if (!t) break; if (t.status === "Hecha") { t.status = "Pendiente"; t.doneAt = ""; put(t); toast("Tarea reabierta."); } else if (t.closeCriteria && !t.evidence) { taskForm(t); $("#taskMsg").textContent = "Antes de cerrarla, anota la evidencia de cierre. Criterio: " + t.closeCriteria; } else completeTask(t); render(); break; }
+    case "moveDay": { const pr = dayPriorities().map(x => x.t.id); const i = pr.indexOf(id), j = i + Number(b.dataset.dir); if (j < 0 || j >= pr.length) break; [pr[i], pr[j]] = [pr[j], pr[i]]; setSetting("dayPick", { date: today(), ids: pr }); render(); break; }
+    case "editTask": { const t = get(id); if (t) taskForm(t); break; }
+    case "newTask": { const t = newTask(); const f = taskForm(t); $("#sheetBody form")._draft = t; break; }
+    case "finishTask": { const f = b.closest("form"); const t = get(f.dataset.id); Object.assign(t, taskFromForm(f, t)); if (t.closeCriteria && !t.evidence) { $("#taskMsg").textContent = "Anota la evidencia de cierre antes de marcarla como hecha."; break; } completeTask(t); closeSheet(); render(); break; }
+    case "deleteRec": confirmSheet("Se eliminará este registro.", () => { del(id); render(); toast("Eliminado."); }); break;
+    case "atab": sub.at = b.dataset.k; render(); break;
+    case "rfil": sub.rf = b.dataset.k; render(); break;
+    case "newMeeting": { const tp = C.MEETING_TEMPLATES.find(x => x.id === b.dataset.tpl); const m = { id: uid("m"), kind: "meeting", title: tp.id === "libre" ? "Reunión" : tp.name, date: today(), attendees: "", area: "", agenda: tp.agenda, notes: "", privateNote: "", agreements: [] }; put(m); meetingForm(m); render(); break; }
+    case "editMeeting": { const m = get(id); if (m) meetingForm(m); break; }
+    case "agAdd": { const f = b.closest("form"); const m = get(f.dataset.id); Object.assign(m, meetingFromForm(f)); const text = f.agText.value.trim(); if (!text) { f.agText.focus(); break; } (m.agreements ||= []).push({ id: uid("a"), text, owner: f.agOwner.value.trim(), due: f.agDue.value }); put(m); meetingForm(m); toast("Acuerdo añadido."); break; }
+    case "agDel": { const f = b.closest("form"); const m = get(f.dataset.id); Object.assign(m, meetingFromForm(f)); m.agreements.splice(Number(b.dataset.i), 1); put(m); meetingForm(m); break; }
+    case "agToTask": { const f = b.closest("form"); const m = get(f.dataset.id); Object.assign(m, meetingFromForm(f)); const ag = m.agreements[Number(b.dataset.i)]; const t = put(newTask({ title: ag.text, owner: ag.owner || "Meybeth", due: ag.due, area: m.area, sourceMeeting: m.id, type: (ag.owner && ag.owner !== "Meybeth") ? "Seguimiento" : "Tarea", demo: m.demo })); ag.taskId = t.id; put(m); meetingForm(m); render(); toast("Acuerdo convertido en tarea."); break; }
+    case "agToApproval": { const f = b.closest("form"); const m = get(f.dataset.id); Object.assign(m, meetingFromForm(f)); const ag = m.agreements[Number(b.dataset.i)]; const ap = put({ id: uid("p"), kind: "approval", decision: ag.text, options: [], decider: "", area: m.area, followUp: ag.due || addDays(today(), 7), status: "Pendiente", evidence: "", context: `Surgió en la reunión “${m.title}” del ${fmt(m.date)}.`, demo: m.demo }); ag.approvalId = ap.id; put(m); approvalForm(ap); render(); break; }
+    case "newApproval": { const ap = { id: uid("p"), kind: "approval", decision: "", options: [], decider: "", area: "", followUp: addDays(today(), 7), status: "Pendiente", evidence: "", context: "" }; approvalForm(ap); $("#sheetBody form")._draft = ap; break; }
+    case "editApproval": { const ap = get(id); if (ap) approvalForm(ap); break; }
+    case "apToTask": { const f = b.closest("form"); const ap = get(f.dataset.id); put(newTask({ title: "Seguimiento: " + ap.decision, type: "Seguimiento", owner: ap.decider || "Socios", due: ap.followUp, area: ap.area, demo: ap.demo })); toast("Tarea de seguimiento creada."); render(); break; }
+    case "newIssue": { const i = { id: uid("i"), kind: "issue", title: "", nature: "Preocupación reportada", area: "", owner: "", status: "Abierto", source: "", evidence: "", isRisk: false, severity: "", escalate: false, private: false, nextStep: "" }; issueForm(i); $("#sheetBody form")._draft = i; break; }
+    case "editIssue": { const i = get(id); if (i) issueForm(i); break; }
+    case "issueToTask": { const f = b.closest("form"); const i = get(f.dataset.id); put(newTask({ title: i.nextStep || ("Atender: " + i.title), area: i.area, priority: i.severity === "Alta" ? "Alta" : "Media", due: addDays(today(), 3), demo: i.demo })); toast("Tarea creada."); render(); break; }
+    case "newKpi": { const k = { id: uid("k"), kind: "kpi", name: "", formula: "", unit: "", source: "", period: "Mensual", owner: "", baseline: "", baselinePeriod: "", values: [], validated: false }; put(k); kpiForm(k); break; }
+    case "loadKpis": ensureKpis(); render(); break;
+    case "editKpi": { const k = get(id); if (k) kpiForm(k); break; }
+    case "kvAdd": { const f = b.closest("form"); const k = get(f.dataset.id); Object.assign(k, kpiFromForm(f)); if (!f.vPeriod.value.trim()) { f.vPeriod.focus(); break; } (k.values ||= []).push({ id: uid("v"), period: f.vPeriod.value.trim(), value: f.vValue.value.trim(), note: f.vNote.value.trim() }); put(k); kpiForm(k); render(); break; }
+    case "kvDel": { const f = b.closest("form"); const k = get(f.dataset.id); Object.assign(k, kpiFromForm(f)); k.values = k.values.filter(v => v.id !== b.dataset.vid); put(k); kpiForm(k); render(); break; }
+    case "newIncident": { const i = { id: uid("c"), kind: "incident", title: "", date: today(), customer: "", product: "", cause: "", area: "", status: "Abierto", claims: [], credits: [] }; put(i); incidentForm(i); break; }
+    case "editIncident": { const i = get(id); if (i) incidentForm(i); break; }
+    case "subAdd": { const f = b.closest("form"); const i = get(f.dataset.id); Object.assign(i, formFields(f, ["title", "date", "customer", "product", "cause", "area", "status"])); if (b.dataset.list === "claims") { if (!f.cDesc.value.trim()) { f.cDesc.focus(); break; } (i.claims ||= []).push({ id: uid("x"), date: f.cDate.value || today(), desc: f.cDesc.value.trim() }); } else { const v = parseFloat(f.kAmount.value); if (isNaN(v)) { f.kAmount.focus(); break; } (i.credits ||= []).push({ id: uid("x"), date: f.kDate.value || today(), amount: v, ref: f.kRef.value.trim() }); } put(i); incidentForm(i); render(); break; }
+    case "subDel": { const f = b.closest("form"); const i = get(f.dataset.id); i[b.dataset.list] = i[b.dataset.list].filter(x => x.id !== b.dataset.sid); put(i); incidentForm(i); render(); break; }
+    case "newOpp": { const o = { id: uid("o"), kind: "opp", name: "", type: "Comercial", party: "Comprador", status: "Idea", margin: "Sin evaluar", capacity: "Sin evaluar", quality: "Sin evaluar", reliability: "Sin evaluar", nextAction: "", nextDate: "", notes: "" }; oppForm(o); $("#sheetBody form")._draft = o; break; }
+    case "editOpp": { const o = get(id); if (o) oppForm(o); break; }
+    case "newPerson": case "newVacancy": { const vac = a === "newVacancy"; const p = { id: uid("h"), kind: "person", name: vac ? "Puesto por cubrir" : "", role: "", area: C.AREAS[1], reportsTo: "", reportsToId: "", vacancy: vac, status: vac ? "Propuesta" : (sub.os === "Propuesta" ? "Propuesta" : "Actual, por confirmar"), duties: "" }; personForm(p); $("#sheetBody form")._draft = p; break; }
+    case "omode": sub.om = b.dataset.k; render(); break;
+    case "oscen": sub.os = b.dataset.k; render(); break;
+    case "printOrg": { const sc2 = sub.om === "comparar" ? null : (sub.os || "Actual"); openSheet(`${sheetHead("Organigrama", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Organigrama${sc2 ? " " + (sc2 === "Actual" ? "actual (por confirmar)" : "propuesto (borrador para los socios)") : ""}</h2><p class="small">Fecha: ${esc(fmtLong(today()))}</p>${sc2 ? orgChart(sc2) : `<h3>Actual</h3>${orgChart("Actual")}<h3>Propuesta</h3>${orgChart("Propuesta")}`}</div>`); break; }
+    case "copyToProp": { const src = people("Actual"); const map = {}; src.forEach(x => map[x.id] = uid("h")); src.forEach(x => put({ ...JSON.parse(JSON.stringify(x)), id: map[x.id], status: "Propuesta", reportsToId: x.reportsToId === "socios" ? "socios" : (map[x.reportsToId] || ""), createdAt: "" })); sub.os = "Propuesta"; render(); toast("Propuesta creada a partir del actual. Edítala libremente."); break; }
+    case "personDoc": { const p = get(id); const tp = C.DOC_TEMPLATES.find(x => x.id === "cargo"); const boss = p.reportsToId === "socios" ? "Socios" : ((get(p.reportsToId) || {}).role || (get(p.reportsToId) || {}).name || "Por definir"); const body = (tp ? tp.body : "").replace("Puesto:", "Puesto: " + (p.role || p.name)).replace("Área:", "Área: " + p.area).replace("Reporta a:", "Reporta a: " + boss) + (p.duties ? "\n\nResponsabilidades registradas en el organigrama:\n" + lines(p.duties).map(x => "- " + x).join("\n") : ""); const d = put({ id: uid("d"), kind: "doc", title: "Descripción de cargo: " + (p.role || p.name), area: p.area, status: "Borrador", private: false, content: body }); docForm(d); render(); toast("Borrador creado en Documentos."); break; }
+    case "startHiring": { const p = get(id); const role = p.role || p.name; const ap = put({ id: uid("p"), kind: "approval", decision: "Aprobar la contratación del puesto: " + role, options: ["Aprobar", "Aprobar con cambios", "Aplazar", "Rechazar"], decider: "Los cuatro socios", area: p.area, followUp: addDays(today(), 7), status: "Pendiente", evidence: "", context: "Vacante registrada en el organigrama propuesto (" + p.area + "). Incluir descripción de cargo, costo estimado y justificación." }); put(newTask({ title: "Proceso de contratación: " + role, area: "Equipo", priority: "Media", closeCriteria: "Persona contratada con aprobación registrada de los socios", next: "Preparar la descripción de cargo y el costo estimado para la solicitud de aprobación", steps: ["Preparar descripción de cargo y costo estimado", "Presentar la solicitud de aprobación a los socios", "Publicar la vacante (solo con aprobación registrada)", "Entrevistas con guía y criterios iguales para todos", "Verificar referencias y documentos", "Oferta y fecha de ingreso aprobadas", "Plan de inducción del primer mes"].map(t => ({ t, done: false })) })); toast("Creé la solicitud de aprobación y la tarea de contratación."); closeSheet(); render(); break; }
+    case "editPerson": { const p = get(id); if (p) personForm(p); break; }
+    case "newDoc": { const tp = C.DOC_TEMPLATES.find(x => x.id === b.dataset.tpl); const d = { id: uid("d"), kind: "doc", title: tp ? tp.name : "Documento", area: "", status: "Borrador", private: false, content: tp ? tp.body : "" }; put(d); docForm(d); render(); break; }
+    case "editDoc": { const d = get(id); if (d) docForm(d); break; }
+    case "copyDoc": { const f = $("#sheetBody form"); try { await navigator.clipboard.writeText(f.title.value + "\n\n" + f.content.value); toast("Texto copiado."); } catch (err) { toast("No se pudo copiar. Selecciona el texto manualmente."); } break; }
+    case "report": openReport(b.dataset.k); break;
+    case "printReport": document.body.classList.add("printing"); window.print(); setTimeout(() => document.body.classList.remove("printing"), 500); break;
+    case "copyReport": try { await navigator.clipboard.writeText($("#reportBox").innerText); toast("Informe copiado."); } catch (err) { toast("No se pudo copiar."); } break;
+    case "backup": backup(); break;
+    case "csv": exportCsv(b.dataset.k); break;
+    case "demoLoad": demoLoad(); break;
+    case "demoClear": confirmSheet("Se borrarán todos los datos marcados DEMO. Tus datos reales no se tocan.", demoClear); break;
+    case "wipe": confirmSheet("Se borrarán todos los datos de este dispositivo. Si no tienes respaldo, no podrás recuperarlos. Si estás sincronizada, tus datos siguen en tu cuenta.", () => { localStorage.removeItem(KEY); load(); render(); toast("Datos borrados en este dispositivo."); }); break;
+    case "syncNow": await pull(); await push(); toast("Sincronizado."); break;
+    case "logout": await sbClient()?.auth.signOut(); sync.on = false; setSetting("syncWanted", false); render(); toast("Sesión cerrada. Sigues en modo local."); break;
+    case "signup": { const f = b.closest("form"); if (!f.reportValidity()) break; await loadSb(); const c = sbClient(); if (!c) { toast("Sin conexión con el servicio. Revisa internet."); break; } const { data, error } = await c.auth.signUp({ email: f.email.value.trim(), password: f.password.value }); $("#loginMsg").textContent = error ? error.message : data.session ? "Cuenta creada." : "Cuenta creada. Revisa tu correo para confirmarla y luego entra aquí."; if (data && data.session) { setSetting("syncWanted", true); afterLogin(data.session.user); } break; }
+  }
+});
+document.addEventListener("change", e => {
+  const el = e.target;
+  if (el.dataset.act === "restore" && el.files[0]) { restore(el.files[0]); el.value = ""; return; }
+  if (el.dataset.act === "togglePrivate") { openReport(el.dataset.k, el.checked); return; }
+  if (el.dataset.step != null) { const f = el.closest("form"); const t = get(f.dataset.id); if (t) { t.steps[Number(el.dataset.step)].done = el.checked; const nx = t.steps.find(s => !s.done); if (nx) t.next = nx.t; put(t); f.next.value = t.next || ""; render(); } return; }
+  const fil = el.closest("[data-filter]"); if (fil) { const f = sub[fil.dataset.filter]; f[el.name] = el.value; if (el.name !== "q") render(); }
+});
+document.addEventListener("input", e => { const fil = e.target.closest("[data-filter]"); if (fil && e.target.name === "q") { sub[fil.dataset.filter].q = e.target.value; clearTimeout(window.__q); window.__q = setTimeout(() => { render(); const i = $('[data-filter] input[name=q]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } });
+document.addEventListener("toggle", e => { const d = e.target; if (d.dataset && d.dataset.pid && d.tagName === "DETAILS") { sub.op ||= new Set(); d.open ? sub.op.add(d.dataset.pid) : sub.op.delete(d.dataset.pid); } }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
+
+function formFields(f, names) { const o = {}; names.forEach(n => { if (f.elements[n]) o[n] = f.elements[n].type === "checkbox" ? f.elements[n].checked : f.elements[n].value.trim(); }); return o; }
+function taskFromForm(f, t) { const o = formFields(f, ["title", "type", "area", "phase", "week", "owner", "due", "priority", "status", "recurring", "blocker", "next", "closeCriteria", "evidence", "privateNote"]); o.phase = Number(o.phase) || 1; o.week = o.week ? Number(o.week) : ""; return o; }
+function meetingFromForm(f) { return formFields(f, ["title", "date", "attendees", "area", "notes", "privateNote"]); }
+function kpiFromForm(f) { return formFields(f, ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated"]); }
+
+document.addEventListener("submit", async e => {
+  const f = e.target.closest("form[data-form]"); if (!f) return; e.preventDefault();
+  const k = f.dataset.form;
+  if (k === "capture") {
+    const o = formData(f); if (!o.text) return;
+    if (o.as === "Hallazgo") put({ id: uid("i"), kind: "issue", title: o.text, nature: "Preocupación reportada", area: o.area, owner: "", status: "Abierto", source: "Captura rápida " + fmt(today()), evidence: "", isRisk: false, severity: "", escalate: false, private: false, nextStep: "Verificar con evidencia" });
+    else put(newTask({ title: o.text, type: o.as, area: o.area, due: o.as === "Seguimiento" ? addDays(today(), 1) : "", owner: o.as === "Seguimiento" ? "" : "Meybeth" }));
+    f.reset(); toast(o.as === "Hallazgo" ? "Guardado como preocupación por verificar." : o.as + " guardada."); render(); return;
+  }
+  if (k === "startDate") {
+    const d = f.d.value; if (!d) return; const old = start(); setSetting("startDate", d);
+    if (old && old !== d) { const shift = diffDays(d, old); all("task").filter(t => t.planKey && isOpen(t) && t.due).forEach(t => { t.due = addDays(t.due, shift); put(t); }); }
+    closeSheet(); toast("Fecha de inicio guardada."); render(); return;
+  }
+  if (k === "daylog") { const o = formData(f); const ex = all("daylog").find(l => l.date === today()); put({ ...(ex || { id: uid("l"), kind: "daylog", date: today() }), firstStep: o.firstStep, note: o.note }); closeSheet(); toast("Día cerrado. Mañana verás tu primer paso aquí."); render(); return; }
+  if (k === "ai") { const q = f.q.value.trim(); if (!q || !sync.on) return; askAi(q, f.web.checked); return; }
+  if (k === "login") { await loadSb(); const c = sbClient(); if (!c) { toast("Sin conexión con el servicio."); return; } $("#loginMsg").textContent = "Entrando…"; const { data, error } = await c.auth.signInWithPassword({ email: f.email.value.trim(), password: f.password.value }); if (error) { $("#loginMsg").textContent = /confirm/i.test(error.message) ? "Primero confirma tu correo con el enlace que te llegó." : "Correo o contraseña incorrectos."; return; } setSetting("syncWanted", true); await afterLogin(data.user); return; }
+  const rec = get(f.dataset.id) || f._draft; if (!rec) return;
+  if (k === "task") {
+    const o = taskFromForm(f, rec);
+    if (o.status === "Bloqueada" && !o.blocker) { $("#taskMsg").textContent = "Si está bloqueada, anota qué la frena."; f.blocker.focus(); return; }
+    const wasOpen = rec.status !== "Hecha"; Object.assign(rec, o);
+    if (o.status === "Hecha" && wasOpen) { if (rec.closeCriteria && !rec.evidence) { rec.status = "Pendiente"; $("#taskMsg").textContent = "Anota la evidencia de cierre antes de marcarla como hecha."; return; } completeTask(rec); } else put(rec);
+  } else if (k === "meeting") { Object.assign(rec, meetingFromForm(f)); put(rec); }
+  else if (k === "approval") { const o = formFields(f, ["decision", "decider", "area", "followUp", "status", "evidence", "context", "privateNote"]); o.options = lines(f.options.value); if (o.status !== "Pendiente" && !o.evidence) { $("#apMsg").textContent = "Para registrar la decisión, anota quién decidió, cuándo y dónde consta."; f.evidence.focus(); return; } Object.assign(rec, o); put(rec); }
+  else if (k === "issue") { const o = formFields(f, ["title", "nature", "area", "owner", "status", "source", "evidence", "isRisk", "severity", "escalate", "private", "nextStep"]); if (o.nature === "Hallazgo verificado" && !o.evidence) { $("#isMsg").textContent = "Un hallazgo verificado necesita evidencia."; f.evidence.focus(); return; } Object.assign(rec, o); put(rec); }
+  else if (k === "kpi") { Object.assign(rec, kpiFromForm(f)); put(rec); }
+  else if (k === "incident") { Object.assign(rec, formFields(f, ["title", "date", "customer", "product", "cause", "area", "status"])); put(rec); }
+  else if (k === "opp") { Object.assign(rec, formFields(f, ["name", "type", "party", "status", "margin", "capacity", "quality", "reliability", "nextAction", "nextDate", "notes"])); put(rec); }
+  else if (k === "person") { Object.assign(rec, formFields(f, ["name", "role", "area", "reportsToId", "status", "vacancy", "duties"])); if (rec.reportsToId === rec.id) rec.reportsToId = ""; put(rec); }
+  else if (k === "prodnote") { Object.assign(rec, formFields(f, ["internalTemp", "packedLife", "notes", "validated"])); put(rec); }
+  else if (k === "doc") { Object.assign(rec, formFields(f, ["title", "area", "status", "private", "content"])); put(rec); }
+  closeSheet(); toast("Guardado."); render();
+});
+
+/* ---------- arranque ---------- */
+load();
+try { const v = sessionStorage.getItem("shmg.view"); if (v && VIEWS[v]) view = v; } catch (e) {}
+render();
+window.addEventListener("load", () => { initSync(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && sync.on) pull(); });
+window.__shmg = { get S() { return S; }, render };
+})();
