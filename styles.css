@@ -124,3 +124,8 @@ h3.grp{margin:18px 0 0;font-size:13px;text-transform:uppercase;letter-spacing:.0
 @media print{.fab{display:none!important}}
 header.top .row{flex-wrap:nowrap}header.top .wrap>div:first-child{flex:1;min-width:0}header.top .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}header.top .chip{white-space:nowrap}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}a.btn.alt{color:var(--ink)}
+.kchart{width:100%;max-width:340px;height:auto;display:block;margin-top:6px}.kchart .bar{fill:var(--leaf);opacity:.55}.kchart .bar.cur{opacity:1}.kchart .ax{font-size:10px;fill:var(--mute)}.kchart .vl{font-size:11px;font-weight:700;fill:var(--ink)}.kchart .bl{stroke:var(--line);stroke-width:1}.kchart .nd{stroke:var(--mute);stroke-dasharray:2 3;stroke-width:1.5}.kchart g:hover .bar{opacity:.85}
+.kcard{width:100%;text-align:start;font:inherit;color:var(--ink);cursor:pointer}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}.kbox{border:1px solid #ddd;border-radius:10px;padding:10px;break-inside:avoid}
+.aitext{white-space:pre-wrap;line-height:1.5}
+@media print{.kchart .bar{fill:#2f7a3c}.kchart .ax{fill:#555}.kchart .vl{fill:#000}.kbox{border-color:#ccc}}

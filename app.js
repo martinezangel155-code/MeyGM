@@ -72,7 +72,7 @@ function activatePlan() {
 }
 function ensureKpis() {
   const have = new Set(all("kpi").map(k => k.key));
-  C.KPIS.forEach(k => { if (!have.has(k.key)) put({ id: uid("k"), kind: "kpi", ...k, baseline: "", baselinePeriod: "", values: [], validated: false }); });
+  C.KPIS.forEach(k => { if (!have.has(k.key)) { const c = C.KPI_CATALOG.find(x => x.key === (k.key === "kpi-merma" ? "alm-merma" : "log-transporte")); put({ id: uid("k"), kind: "kpi", ...k, area: c ? c.area : "", cat: c ? c.key : "", better: "down", baseline: "", baselinePeriod: "", values: [], validated: false }); } });
 }
 const isOpen = t => t.status !== "Hecha";
 function priorityInfo(t) {
@@ -262,16 +262,6 @@ function issueRow(i) {
 
 VIEWS.mas = () => `<h2>Más</h2><button class="card searchbar" data-act="go" data-view="buscar"><span aria-hidden="true">🔍</span> Buscar en toda la app</button>${MAS_GROUPS.map(([g, its]) => `<h3 class="grp">${esc(g)}</h3><div class="mgrid">${its.map(([v, i, ti, d]) => `<button class="mtile" ${v === "capacitaciones" ? 'data-act="qGo" data-view="registros" data-rt="cap"' : `data-act="go" data-view="${v}"`}><span class="qi" aria-hidden="true">${i}</span><b>${ti}</b><span class="small muted">${d}</span></button>`).join("")}</div>`).join("")}`;
 
-VIEWS.indicadores = () => {
-  const ks = all("kpi");
-  return `<div class="row between"><h2>Indicadores</h2><button class="btn sm" data-act="newKpi">Nuevo indicador</button></div>
-  ${ks.length ? "" : `<div class="card"><p>Empieza con dos indicadores sugeridos para validar con los socios.</p><button class="btn sm" data-act="loadKpis">Cargar sugeridos</button></div>`}
-  ${ks.map(k => { const last = (k.values || []).slice().sort((a, b) => (b.period || "").localeCompare(a.period || ""))[0];
-    return `<button class="card" style="width:100%;text-align:start" data-act="editKpi" data-id="${k.id}"><div class="row between"><h3>${esc(k.name)}</h3>${k.validated ? '<span class="pill g">Validado con socios</span>' : '<span class="pill y">Por validar</span>'}</div>
-    <div class="grid2" style="margin-top:6px"><div><span class="muted">Línea base</span><div class="kpi">${k.baseline === "" || k.baseline == null ? "Sin datos" : esc(k.baseline) + " " + esc(k.unit)}</div></div>
-    <div><span class="muted">Último valor${last ? " (" + esc(last.period) + ")" : ""}</span><div class="kpi">${last && last.value !== "" ? esc(last.value) + " " + esc(k.unit) : "Sin datos"}</div></div></div>
-    <p class="muted small">${esc(k.formula)} · Fuente: ${esc(k.source)} · ${esc(k.period)} · Responsable: ${esc(k.owner)}</p></button>`; }).join("")}`;
-};
 const incLoss = i => (i.credits || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
 VIEWS.incidentes = () => {
   const is = all("incident").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -339,6 +329,7 @@ VIEWS.documentos = () => {
   <div class="card">${ds.map(d => `<div class="item"><div class="body"><button class="t" data-act="editDoc" data-id="${d.id}">${esc(d.title)}</button><div class="tags">${demoTag(d)}<span class="tag">${esc(d.area || "Sin área")}</span><span>${esc(d.status)}</span>${d.private ? "<span>Privado</span>" : ""}<span>Editado ${esc(fmt((d.updatedAt || "").slice(0, 10)))}</span></div></div></div>`).join("") || '<div class="empty">Aún no hay documentos.</div>'}</div>`;
 };
 VIEWS.informes = () => `<h2>Informes</h2>
+  <div class="card hl"><h3>Informes de indicadores con gráficos</h3><p class="muted">Indicadores por departamento, comparación con el período anterior, gráficos de los últimos 6 períodos, sugerencias y, si quieres, un análisis escrito por la IA.</p><div class="row">${Object.entries(PT).map(([k, l]) => `<button class="btn sm" data-act="kpiReport" data-k="${k}">${l}</button>`).join("")}</div></div>
   <div class="card"><h3>Resumen semanal</h3><p class="muted">Últimos 7 días: avances, hechos verificados, riesgos, decisiones pendientes y próximos pasos.</p><button class="btn" data-act="report" data-k="semanal">Vista previa</button></div>
   <div class="card"><h3>Informe del día 30</h3><p class="muted">${start() ? `Del ${esc(fmtLong(start()))} al ${esc(fmtLong(addDays(start(), 29)))}.` : "Fija tu fecha de inicio para calcular el período."}</p><button class="btn" data-act="report" data-k="dia30" ${start() ? "" : "disabled"}>Vista previa</button></div>
   <p class="muted small">Las notas privadas quedan fuera por defecto. La app no envía nada: tú decides si imprimes, guardas en PDF o copias el texto.</p>`;
@@ -788,6 +779,115 @@ function lotCsv() {
   download(`superior-herbs-trazabilidad-${today()}.csv`, "\ufeff" + [head, ...rows].map(r => r.map(esc2).join(",")).join("\n"), "text/csv;charset=utf-8");
 }
 
+/* ---------- KPI: períodos, cálculo automático, gráficos e informes ---------- */
+const PT = { W: "Semanal", M: "Mensual", Q: "Trimestral" };
+function periodRange(type, off = 0) {
+  const t0 = parseD(today());
+  if (type === "W") { const d = new Date(t0); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd + 7 * off); const from = isoD(d), to = addDays(from, 6); return { from, to, key: "S " + from, short: d.toLocaleDateString("es-US", { day: "numeric", month: "short" }), label: "Semana del " + fmtY(from) }; }
+  if (type === "M") { const d = new Date(t0.getFullYear(), t0.getMonth() + off, 1); const e = new Date(d.getFullYear(), d.getMonth() + 1, 0); return { from: isoD(d), to: isoD(e), key: isoD(d).slice(0, 7), short: d.toLocaleDateString("es-US", { month: "short" }), label: d.toLocaleDateString("es-US", { month: "long", year: "numeric" }) }; }
+  const q = Math.floor(t0.getMonth() / 3) + off; const y = t0.getFullYear() + Math.floor(q / 4); const qq = ((q % 4) + 4) % 4; const d = new Date(y, qq * 3, 1), e = new Date(y, qq * 3 + 3, 0);
+  return { from: isoD(d), to: isoD(e), key: `${y}-T${qq + 1}`, short: `T${qq + 1}`, label: `Trimestre ${qq + 1} de ${y}` };
+}
+const inR = (d, r) => d && d >= r.from && d <= r.to;
+const pct = (a, b) => b ? Math.round(a * 1000 / b) / 10 : null;
+const SNAPSHOT = new Set(["truckAvail", "drvFiles", "auditP", "auditO", "capVig", "apprOld"]);
+const AUTO = {
+  tasksOnTime: r => { const xs = all("task").filter(t => t.status === "Hecha" && inR(t.doneAt, r) && t.due); return pct(xs.filter(t => t.doneAt <= t.due).length, xs.length); },
+  apprOld: () => all("approval").filter(a => a.status === "Pendiente" && a.createdAt && diffDays(today(), a.createdAt.slice(0, 10)) > 14).length,
+  complaints: r => all("incident").filter(i => inR(i.date, r)).length,
+  credits: r => Math.round(all("incident").filter(i => inR(i.date, r)).reduce((s, i) => s + incLoss(i), 0) * 100) / 100,
+  rejRec: r => { const xs = all("lotin").filter(x => inR(x.date, r)); return pct(xs.filter(x => x.ok === false).length, xs.length); },
+  tempIn: r => { const xs = all("temp").filter(x => inR(x.date, r)); return pct(xs.filter(x => !x.out).length, xs.length); },
+  truckAvail: () => { const ts = trucks().filter(t => t.status !== "Vendido o retirado"); return pct(ts.filter(t => (t.status || "Activo") === "Activo").length, ts.length); },
+  truckOk: r => { const xs = all("tinsp").filter(x => inR(x.date, r)); return pct(xs.filter(x => !x.defects).length, xs.length); },
+  drvFiles: () => { const ds = drivers().filter(d => d.status === "Activo"); return pct(ds.filter(d => drvDone(d) === drvItems(d).length).length, ds.length); },
+  inspScore: r => { const xs = all("insp").filter(x => inR(x.date, r)); return xs.length ? Math.round(xs.reduce((s, x) => s + x.score, 0) / xs.length * 10) / 10 : null; },
+  auditP: () => { const p = auProgress(AU.lists.primus.modules.flatMap(m => m.items)); return p.total ? p.pct : null; },
+  auditO: () => { const p = auProgress(AU.lists.osha.modules.flatMap(m => m.items)); return p.total ? p.pct : null; },
+  recallMin: r => { const x = all("recall").filter(y => inR(y.date, r)).sort((a, b) => b.date.localeCompare(a.date))[0]; return x ? x.minutes : null; },
+  recallPct: r => { const x = all("recall").filter(y => inR(y.date, r)).sort((a, b) => b.date.localeCompare(a.date))[0]; return x ? x.pct : null; },
+  capVig: () => { const tr = all("training"); return pct(tr.filter(t => !t.expires || t.expires >= today()).length, tr.length); }
+};
+const ptOf = k => ({ Semanal: "W", Mensual: "M", Trimestral: "Q" })[k.period] || "M";
+function kpiValue(k, r) {
+  if (k.auto && AUTO[k.auto]) { if (SNAPSHOT.has(k.auto)) { if (r.to >= today()) return AUTO[k.auto](r); const v = (k.values || []).find(v => v.period === r.key); return v && v.value !== "" ? Number(v.value) : null; } return AUTO[k.auto](r); }
+  const v = (k.values || []).find(v => v.period === r.key); return v && v.value !== "" && !isNaN(Number(v.value)) ? Number(v.value) : null;
+}
+function kpiSeries(k, type, n = 6) { const out = []; for (let i = n - 1; i >= 0; i--) { const r = periodRange(type, -i); out.push({ r, v: kpiValue(k, r) }); } return out; }
+const fmtV = (v, u) => v == null ? "Sin datos" : `${Number.isInteger(v) ? v : r1(v)}${u === "%" ? "%" : " " + u}`;
+function svgBars(series, unit) {
+  const W = 300, H = 110, pl = 4, pr = 4, pt = 18, pb = 20, n = series.length, gap = 8, bw = (W - pl - pr - gap * (n - 1)) / n;
+  const vals = series.map(s => s.v).filter(v => v != null); const max = Math.max(unit === "%" ? 100 : 0, ...vals, 1);
+  const y = v => pt + (H - pt - pb) * (1 - v / max); const base = H - pb;
+  const bars = series.map((s, i) => { const x = pl + i * (bw + gap); const last = i === n - 1; const lab = `<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle" class="ax">${esc(s.r.short)}</text>`;
+    if (s.v == null) return `<g><title>${esc(s.r.label)}: sin datos</title><line x1="${x + 2}" x2="${x + bw - 2}" y1="${base}" y2="${base}" class="nd"/>${lab}</g>`;
+    const top = y(s.v), h = Math.max(base - top, 1), rr = Math.min(4, bw / 2, h);
+    return `<g><title>${esc(s.r.label)}: ${esc(fmtV(s.v, unit))}</title><rect x="${x}" y="${pt - 18}" width="${bw}" height="${H - pt + 18}" fill="transparent"/><path d="M${x},${base}V${top + rr}q0,-${rr} ${rr},-${rr}h${bw - 2 * rr}q${rr},0 ${rr},${rr}V${base}Z" class="${last ? "bar cur" : "bar"}"/>${last ? `<text x="${x + bw / 2}" y="${top - 5}" text-anchor="middle" class="vl">${esc((Number.isInteger(s.v) ? String(s.v) : r1(s.v)) + (unit === "%" ? "%" : ""))}</text>` : ""}${lab}</g>`; }).join("");
+  return `<svg class="kchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Últimos ${n} períodos"><line x1="0" x2="${W}" y1="${base}" y2="${base}" class="bl"/>${bars}</svg>`;
+}
+function trendTxt(k, cur, prev) { if (cur == null || prev == null) return ""; const d = cur - prev; if (Math.abs(d) < 0.05) return "igual"; const good = (d > 0) === (k.better !== "down"); return `${d > 0 ? "▲" : "▼"} ${r1(Math.abs(d))}${k.unit === "%" ? " pts" : ""} · ${good ? "mejor" : "peor"}`; }
+function catKpi(c) { return { id: uid("k"), kind: "kpi", cat: c.key, area: c.area, name: c.name, formula: c.formula, unit: c.unit, source: c.source, period: c.period, owner: "", baseline: "", baselinePeriod: "", target: "", values: [], validated: false, auto: c.auto || "", better: c.better || "up" }; }
+function snapshotKpis(type) { const r = periodRange(type, 0); all("kpi").filter(k => k.auto && SNAPSHOT.has(k.auto)).forEach(k => { const v = AUTO[k.auto](r); if (v == null) return; k.values ||= []; const ex = k.values.find(x => x.period === r.key); if (ex) { if (ex.value !== v) { ex.value = v; put(k); } } else { k.values.push({ period: r.key, value: v, note: "Automático" }); put(k); } }); }
+function kpiSuggestions(type) {
+  const r = periodRange(type, 0), S2 = [], ks = all("kpi"); const v = key => { const k = ks.find(x => x.auto === key); return k ? kpiValue(k, r) : (AUTO[key] ? AUTO[key](r) : null); };
+  const t = v("tempIn"); if (t != null && t < 95) { const bad = readings().filter(x => x.out && inR(x.date, r)); const rooms2 = uniq(bad.map(x => (get(x.roomId) || {}).name)); S2.push(`Temperatura: ${t}% de lecturas en rango. Revisa ${rooms2.join(", ") || "las cámaras"}: puertas, cortinas, carga de la cámara y mantenimiento del equipo. Evalúa el producto afectado.`); }
+  if (rooms().length && !readings().some(x => inR(x.date, r))) S2.push("No hay lecturas de temperatura en el período. Define quién las toma y a qué horas (procedimiento OP-02).");
+  const ins = v("inspScore"); if (ins != null && ins < 90) S2.push(`Recorridos: ${ins}% de cumplimiento. Revisa las tareas “Corregir:” abiertas y repite el recorrido en las áreas con más fallas.`);
+  if (!all("insp").some(x => inR(x.date, r))) S2.push("No se hizo ningún recorrido de inocuidad o seguridad en el período. Programa al menos uno por semana.");
+  const tk = v("truckOk"); if (tk != null && tk < 100) S2.push(`Camiones: ${tk}% de inspecciones sin defectos. Confirma que cada defecto se reparó y quedó registrado en Mantenimiento antes del siguiente viaje.`);
+  trucks().forEach(x => truckDues(x).forEach(([l, d]) => { if (d <= addDays(today(), 30)) S2.push(`Camión ${x.unit}: ${l.toLowerCase()} ${d < today() ? "vencido" : "vence el " + fmtY(d)}. Agéndalo.`); }));
+  const df = v("drvFiles"); if (df != null && df < 100) S2.push(`Conductores: ${df}% de expedientes completos. Completa primero los documentos que se necesitan antes de manejar.`);
+  const cv = v("capVig"); if (cv != null && cv < 100) S2.push(`Capacitaciones: ${cv}% vigentes. Programa las recertificaciones vencidas (por ejemplo, montacargas).`);
+  const ap = v("auditP"); const info = auInfo(); if (ap != null && ap < 100) S2.push(`PrimusGFS: ${ap}% listo${info.date ? `, faltan ${diffDays(info.date, today())} días para la auditoría` : ", sin fecha de auditoría registrada"}. Prioriza los requisitos de los módulos 1 y 5 que siguen pendientes.`);
+  if (!all("recall").length) S2.push("Aún no hay simulacros de retiro registrados. Haz uno con un lote reciente y mide cuánto tardas.");
+  const rj = v("rejRec"); if (rj != null && rj > 5) S2.push(`Recepción: ${rj}% de recepciones con rechazo u observaciones. Revisa con Compras qué proveedores concentran los problemas.`);
+  const cp = ks.find(x => x.auto === "complaints"); if (cp) { const a = kpiValue(cp, r), b = kpiValue(cp, periodRange(type, -1)); if (a != null && b != null && a > b) S2.push(`Reclamos: subieron de ${b} a ${a}. Busca la causa que más se repite en Reclamos y créditos.`); }
+  const nod = ks.filter(k => !k.auto && kpiValue(k, r) == null); if (nod.length) S2.push(`${nod.length} indicador${nod.length > 1 ? "es" : ""} sin datos en el período (${nod.slice(0, 4).map(k => k.name).join(", ")}${nod.length > 4 ? "…" : ""}). Define quién los reporta y de qué fuente.`);
+  const nv = ks.filter(k => !k.validated); if (nv.length) S2.push(`${nv.length} indicador${nv.length > 1 ? "es" : ""} sin fórmula validada con los socios. Valídalos antes de usarlos para decidir.`);
+  const nt = ks.filter(k => k.target === "" || k.target == null); if (nt.length && ks.length) S2.push(`${nt.length} indicador${nt.length > 1 ? "es" : ""} sin meta. Propón metas y regístralas cuando los socios las aprueben.`);
+  return S2;
+}
+VIEWS.indicadores = () => {
+  const tab = sub.kt || "tablero", type = sub.kp || "W"; const ks = all("kpi");
+  const tabs = [["tablero", "Tablero"], ["catalogo", "Catálogo por departamento"]].map(([k, l]) => `<button data-act="kttab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body;
+  if (tab === "catalogo") { const have = new Set(ks.map(k => k.cat).filter(Boolean)); const left = C.KPI_CATALOG.filter(c => !have.has(c.key)).length;
+    body = `<div class="card"><p class="small muted">Indicadores típicos de una empresa de hierbas frescas, por departamento. Los marcados “Se calcula solo” usan datos que ya registras en MeyGM. Las metas quedan por definir con los socios.</p>${left ? `<button class="btn sm" data-act="kpiAddAll">Agregar los ${left} que faltan</button>` : '<span class="pill g">Ya tienes todo el catálogo</span>'}</div>` +
+    C.AREAS.map(a => { const cs = C.KPI_CATALOG.filter(c => c.area === a); const lf = cs.filter(c => !have.has(c.key)).length; return `<h2>${esc(a)}</h2><div class="card">${cs.map(c => `<div class="item"><div class="body"><b>${esc(c.name)}</b>${c.auto ? ' <span class="pill g">Se calcula solo</span>' : ""}<div class="small muted">${esc(c.formula)} · ${esc(c.period)} · Fuente: ${esc(c.source)}</div></div>${have.has(c.key) ? '<span class="pill">Agregado</span>' : `<button class="btn sm alt" data-act="kpiAdd" data-k="${c.key}">Agregar</button>`}</div>`).join("")}${lf > 1 ? `<button class="btn sm alt" data-act="kpiAddArea" data-area="${esc(a)}">Agregar los ${lf} de esta área</button>` : ""}</div>`; }).join(""); }
+  else { const ptabs = Object.entries(PT).map(([k, l]) => `<button data-act="kptab" data-k="${k}" aria-pressed="${type === k}">${l}</button>`).join(""); const r = periodRange(type, 0), rp = periodRange(type, -1);
+    const areas = [...C.AREAS, ""].filter(a => ks.some(k => (k.area || "") === a));
+    body = ks.length ? `<div class="tabs">${ptabs}</div><p class="small muted">${esc(r.label)}, comparado con el período anterior. Toca un indicador para registrar valores, meta o responsable.</p>` + areas.map(a => { const inA = ks.filter(k => (k.area || "") === a).map(k => ({ k, se: kpiSeries(k, type) })); const withD = inA.filter(x => x.se.some(s2 => s2.v != null)), noD = inA.filter(x => !x.se.some(s2 => s2.v != null)); return `<h2>${esc(a || "Sin departamento")}</h2>` + withD.map(({ k, se }) => { const cur = se[se.length - 1].v, prev = se[se.length - 2].v;
+      return `<button class="card kcard" data-act="editKpi" data-id="${k.id}"><div class="row between"><b>${esc(k.name)}</b>${k.auto ? '<span class="pill g">Automático</span>' : k.validated ? '<span class="pill g">Validado</span>' : '<span class="pill y">Por validar</span>'}</div>
+      <div class="row between"><span class="kpi">${esc(fmtV(cur, k.unit))}</span><span class="small">${esc(trendTxt(k, cur, prev))}</span></div>${k.target !== "" && k.target != null ? `<div class="small muted">Meta: ${esc(k.target)}</div>` : ""}${svgBars(se, k.unit)}</button>`; }).join("") + (noD.length ? `<div class="card"><p class="small muted" style="margin:0 0 6px">Sin datos todavía (tócalos para registrar valores):</p>${noD.map(({ k }) => `<button class="linkbtn" data-act="editKpi" data-id="${k.id}">${esc(k.name)}</button>`).join(" · ")}</div>` : ""); }).join("")
+      : `<div class="card"><p>Aún no tienes indicadores. Empieza con el catálogo por departamento.</p><button class="btn sm" data-act="kttab" data-k="catalogo">Ver catálogo</button> <button class="btn sm alt" data-act="kpiAddAll">Agregar todo el catálogo</button></div>`; }
+  return `<div class="row between"><h2>Indicadores</h2><div class="row"><button class="btn sm" data-act="go" data-view="informes">Informes</button><button class="btn sm alt" data-act="newKpi">Nuevo</button></div></div><div class="tabs">${tabs}</div>${body}`;
+};
+function kpiReport(type) {
+  snapshotKpis(type); const r = periodRange(type, 0), ks = all("kpi"); sub.kr = type;
+  const rows = ks.map(k => { const se = kpiSeries(k, type); return { k, se, cur: se[se.length - 1].v, prev: se[se.length - 2].v }; });
+  const better = rows.filter(x => /mejor/.test(trendTxt(x.k, x.cur, x.prev))).length, worse = rows.filter(x => /peor/.test(trendTxt(x.k, x.cur, x.prev))).length, nod = rows.filter(x => x.cur == null).length;
+  const sug = kpiSuggestions(type); const areas = [...C.AREAS, ""].filter(a => rows.some(x => (x.k.area || "") === a));
+  const ai = (S.settings.kpiAi || {})[r.key + type];
+  openSheet(`${sheetHead("Informe " + PT[type].toLowerCase(), `<button class="btn sm" data-act="printReport">Imprimir o PDF</button><button class="btn sm alt" data-act="kpiAi" data-k="${type}" ${sync.on ? "" : "disabled title=\"Entra con tu cuenta para usar la IA\""}>${ai ? "Rehacer análisis IA" : "Análisis escrito por la IA"}</button>`)}
+  <div class="report" id="reportBox"><h2>Superior Herbs · Informe ${PT[type].toLowerCase()} de indicadores</h2><p class="small">${esc(r.label)} (del ${esc(fmtY(r.from))} al ${esc(fmtY(r.to))}) · Preparado por: General Manager · ${esc(fmtLong(today()))}</p>
+  ${ks.length ? `<p><b>Resumen:</b> ${ks.length} indicadores. ${better} mejoraron, ${worse} empeoraron y ${nod} no tienen datos en el período.</p>` : "<p>Aún no hay indicadores registrados. Agrégalos desde Indicadores › Catálogo.</p>"}
+  ${ai ? `<h3>Análisis</h3><div class="aitext">${esc(ai.text)}</div><p class="small" style="color:#666">Redactado por la IA el ${esc(fmtY(ai.date))} con los datos de este informe. Revísalo antes de compartirlo.</p>` : ""}
+  <h3>Sugerencias</h3>${sug.length ? `<ol>${sug.map(s2 => `<li>${esc(s2)}</li>`).join("")}</ol>` : "<p>Sin sugerencias para este período.</p>"}<p class="small" style="color:#666">Generadas por reglas de la app a partir de tus registros. Son propuestas: las decisiones las toman quienes corresponda.</p>
+  ${areas.map(a => { const ra = rows.filter(x => (x.k.area || "") === a), wd = ra.filter(x => x.se.some(s2 => s2.v != null)), nd = ra.filter(x => !x.se.some(s2 => s2.v != null)); return `<h3>${esc(a || "Sin departamento")}</h3>${wd.length ? `<div class="kgrid">${wd.map(x => `<div class="kbox"><b>${esc(x.k.name)}</b><div class="small">${esc(fmtV(x.cur, x.k.unit))}${x.prev != null ? ` · anterior ${esc(fmtV(x.prev, x.k.unit))}` : ""}${trendTxt(x.k, x.cur, x.prev) ? ` · ${esc(trendTxt(x.k, x.cur, x.prev))}` : ""}${x.k.target ? ` · meta ${esc(x.k.target)}` : ""}</div>${svgBars(x.se, x.k.unit)}</div>`).join("")}</div>` : ""}${nd.length ? `<p class="small">Sin datos todavía: ${nd.map(x => esc(x.k.name)).join(", ")}.</p>` : ""}`; }).join("")}
+  ${rows.some(x => x.se.some(s2 => s2.v != null)) ? `<h3>Tabla de valores</h3><table style="width:100%;border-collapse:collapse;font-size:12px"><tr><th align="left">Indicador</th>${rows.find(x => x.se.some(s2 => s2.v != null)).se.map(s2 => `<th align="right">${esc(s2.r.short)}</th>`).join("")}</tr>${rows.filter(x => x.se.some(s2 => s2.v != null)).map(x => `<tr style="border-top:1px solid #ccc"><td>${esc(x.k.name)} (${esc(x.k.unit)})</td>${x.se.map(s2 => `<td align="right">${s2.v == null ? "—" : esc(Number.isInteger(s2.v) ? String(s2.v) : r1(s2.v))}</td>`).join("")}</tr>`).join("")}</table>` : ""}
+  <p class="small" style="color:#666">“Sin datos” significa que no hay registros para ese período; no es cero. La app no envía este informe: tú decides si lo imprimes, guardas en PDF o compartes.</p></div><p class="small" id="kaiMsg"></p>`);
+}
+async function kpiAi(type) {
+  const r = periodRange(type, 0); const m = $("#kaiMsg"); if (m) m.textContent = "La IA está escribiendo el análisis… (unos segundos)";
+  const box = $("#reportBox"); const txt = box ? box.innerText.slice(0, 12000) : "";
+  try {
+    const { data, error } = await sync.client.functions.invoke("assistant", { body: { web: false, context: aiContext(), messages: [{ role: "user", content: `Escribe el análisis del informe ${PT[type].toLowerCase()} de indicadores de Superior Herbs (${r.label}) para presentarlo a los socios. Usa solo los datos de abajo, no inventes cifras. Estructura: 1) Lo más importante en 3 a 5 líneas, 2) Qué mejoró y qué empeoró, 3) Riesgos, 4) Recomendaciones concretas para el próximo período con responsable sugerido, 5) Datos que faltan. Separa hechos de hipótesis. No incluyas líneas PROPUESTA_TAREA. Texto plano, sin markdown.\n\n${txt}` }] } });
+    let out = data; if (error) { try { out = await error.context.json(); } catch (e) { out = null; } }
+    if (!out || !out.text) { if (m) m.textContent = (out && out.message) || "No se pudo obtener el análisis."; return; }
+    S.settings.kpiAi ||= {}; S.settings.kpiAi[r.key + type] = { text: out.text.replace(/^\s*PROPUESTA_TAREA:.*$/gm, "").replace(/[*#]+/g, "").trim(), date: today() }; persist(); kpiReport(type);
+  } catch (e) { if (m) m.textContent = "Sin conexión. Intenta de nuevo."; }
+}
+
 /* ---------- biblioteca: cargos y manual ---------- */
 const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
 const roleText = r => `Descripción de cargo: ${r.name}\nÁrea: ${r.area}\nReporta a: ${r.reportsTo}\n\nPropósito del puesto\n${r.purpose}\n\nFunciones principales\n${r.duties.map(d => "- " + d).join("\n")}\n\nIndicadores de desempeño\n${r.kpis.map(d => "- " + d).join("\n")}\n\nRequisitos y competencias\n${r.reqs.map(d => "- " + d).join("\n")}\n\nProcedimientos que aplica o supervisa\n${r.sops.map(id => { const x = LIB.SOPS.find(s2 => s2.id === id); return x ? `- ${x.code} ${x.title}` : ""; }).filter(Boolean).join("\n")}\n\nEstado: BORRADOR DE REFERENCIA. Adaptar a Superior, validar con la persona y el área; crear o cambiar puestos requiere aprobación de los socios.`;
@@ -834,7 +934,7 @@ function aiContext() {
   tasks.forEach(t => L.push(`- ${t.title} [${t.area || "sin área"}; ${t.status}; vence ${t.due || "sin fecha"}; responsable ${t.owner || "-"}]${t.blocker ? " Bloqueo: " + t.blocker : ""}`));
   L.push("Decisiones pendientes de los socios:"); all("approval").filter(a => a.status === "Pendiente").forEach(a => L.push(`- ${a.decision} (decide: ${a.decider || "por definir"})`));
   L.push("Riesgos y hallazgos abiertos (no privados):"); all("issue").filter(i => !i.private && i.status !== "Cerrado").slice(0, 20).forEach(i => L.push(`- ${i.title} [${i.nature}${i.isRisk ? ", riesgo " + (i.severity || "") : ""}]`));
-  L.push("Indicadores:"); all("kpi").forEach(k => L.push(`- ${k.name}: línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`));
+  L.push("Indicadores:"); all("kpi").forEach(k => { const se = kpiSeries(k, ptOf(k), 2); L.push(`- [${k.area || "Sin departamento"}] ${k.name} (${k.period}): actual ${fmtV(se[1].v, k.unit)}, anterior ${fmtV(se[0].v, k.unit)}${k.target ? ", meta " + k.target : ""}; línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`); });
   L.push("Biblioteca de la app: cargos típicos (" + LIB.ROLES.map(r => r.name).join(", ") + ") y procedimientos base (" + LIB.SOPS.map(x => x.code + " " + x.title).join(", ") + ").");
   { const al = regAlerts(); if (al.length) L.push("Alertas de registros: " + al.join("; ").replace(/<[^>]+>/g, "")); const rs = rooms(); if (rs.length) L.push("Cámaras: " + rs.map(r => { const last = readings().find(x => x.roomId === r.id); return `${r.name} (rango ${rangeTxt(r)}; última ${last ? fmtT(last.valueC) + " el " + last.date + (last.out ? " FUERA DE RANGO" : "") : "sin lecturas"})`; }).join("; ")); const ins = all("insp").sort((a, b) => b.date.localeCompare(a.date))[0]; if (ins) L.push(`Último recorrido: ${ins.name} el ${ins.date}, ${ins.score}% cumple.`); }
   { const ta = trAlerts(); if (ta.length) L.push("Alertas de transporte: " + ta.join("; ").replace(/<[^>]+>/g, "")); if (trucks().length) L.push(`Flota: ${trucks().map(t => t.unit + " (" + (t.status || "Activo") + ")").join(", ")}.`); if (drivers().length) L.push(`Conductores: ${drivers().map(d => d.name + " (" + d.status + (d.cdl ? ", CDL" : "") + ", expediente " + drvDone(d) + "/" + drvItems(d).length + ")").join(", ")}.`); const li = lotIns().length, lo = lotOuts().length; if (li || lo) L.push(`Trazabilidad: ${li} recepciones y ${lo} despachos registrados; ${all("recall").length} simulacros de retiro.`); }
@@ -959,6 +1059,9 @@ function kpiForm(k) {
   <form data-form="kpi" data-id="${k.id}" class="mv" style="gap:10px">
    <label>Nombre<input name="name" value="${esc(k.name)}" required></label>
    <label>Fórmula<input name="formula" value="${esc(k.formula)}"></label>
+   <label>Departamento<select name="area"><option value="">Sin departamento</option>${C.AREAS.map(a => `<option ${a === k.area ? "selected" : ""}>${esc(a)}</option>`).join("")}</select></label>
+   <label>Meta (la aprueban los socios)<input name="target" value="${esc(k.target || "")}" placeholder="Por definir"></label>
+   ${k.auto ? '<p class="small muted">Este indicador se calcula solo con los datos de MeyGM. Los valores de abajo son los que quedaron guardados por período.</p>' : '<p class="small muted">Registra el valor de cada período con la misma clave que usa el tablero: semana “S AAAA-MM-DD” (lunes), mes “AAAA-MM” o trimestre “AAAA-T1”.</p>'}
    <div class="grid2"><label>Unidad<input name="unit" value="${esc(k.unit)}"></label><label>Fuente<input name="source" value="${esc(k.source)}"></label><label>Período<select name="period">${opt(["Semanal", "Mensual", "Trimestral"], k.period)}</select></label><label>Responsable<input name="owner" value="${esc(k.owner)}"></label>
    <label>Línea base (vacío = Sin datos)<input name="baseline" inputmode="decimal" value="${esc(k.baseline)}"></label><label>Período de la línea base<input name="baselinePeriod" value="${esc(k.baselinePeriod)}" placeholder="Ej.: dic 2026"></label></div>
    <label class="row" style="color:var(--ink)"><input type="checkbox" name="validated" ${k.validated ? "checked" : ""}> Fórmula validada con los socios</label>
@@ -1112,7 +1215,7 @@ const CSV_COLS = {
   task: ["title", "type", "area", "phase", "week", "owner", "due", "priority", "status", "blocker", "next", "closeCriteria", "evidence", "recurring", "doneAt"],
   approval: ["decision", "options", "decider", "area", "followUp", "status", "evidence", "context"],
   issue: ["title", "nature", "area", "owner", "status", "source", "evidence", "isRisk", "severity", "escalate", "nextStep"],
-  kpi: ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated"],
+  kpi: ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated", "area", "target"],
   opp: ["name", "type", "party", "status", "margin", "capacity", "quality", "reliability", "nextAction", "nextDate"],
   person: ["name", "role", "area", "reportsToName", "status", "vacancy", "duties"]
 };
@@ -1236,6 +1339,13 @@ document.addEventListener("click", async e => {
     case "aktab": sub.ak = b.dataset.k; render(); break;
     case "rtab": sub.rt = b.dataset.k; render(); break;
     case "quick": quickSheet(); break;
+    case "kttab": sub.kt = b.dataset.k; render(); break;
+    case "kptab": sub.kp = b.dataset.k; render(); break;
+    case "kpiAdd": { const c = C.KPI_CATALOG.find(x => x.key === b.dataset.k); if (c) put(catKpi(c)); render(); toast("Indicador agregado."); break; }
+    case "kpiAddArea": { const have = new Set(all("kpi").map(k => k.cat)); C.KPI_CATALOG.filter(c => c.area === b.dataset.area && !have.has(c.key)).forEach(c => put(catKpi(c))); render(); toast("Indicadores agregados."); break; }
+    case "kpiAddAll": { all("kpi").forEach(k => { if (!k.cat) { const c = C.KPI_CATALOG.find(x => norm(x.name) === norm(k.name) || (k.key === "kpi-transporte" && x.key === "log-transporte") || (k.key === "kpi-merma" && x.key === "alm-merma")); if (c) { k.area = k.area || c.area; k.cat = c.key; k.better = c.better; put(k); } } }); const have = new Set(all("kpi").map(k => k.cat)); let n = 0; C.KPI_CATALOG.filter(c => !have.has(c.key)).forEach(c => { put(catKpi(c)); n++; }); sub.kt = "tablero"; render(); toast(n + " indicadores agregados."); break; }
+    case "kpiReport": kpiReport(b.dataset.k); break;
+    case "kpiAi": if (sync.on) kpiAi(b.dataset.k); break;
     case "ftab": sub.ft = b.dataset.k; render(); break;
     case "dftab": sub.df = b.dataset.k; render(); break;
     case "ltab": sub.lt = b.dataset.k; render(); break;
@@ -1365,7 +1475,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet
 function formFields(f, names) { const o = {}; names.forEach(n => { if (f.elements[n]) o[n] = f.elements[n].type === "checkbox" ? f.elements[n].checked : f.elements[n].value.trim(); }); return o; }
 function taskFromForm(f, t) { const o = formFields(f, ["title", "type", "area", "phase", "week", "owner", "due", "priority", "status", "recurring", "blocker", "next", "closeCriteria", "evidence", "privateNote"]); o.phase = Number(o.phase) || 1; o.week = o.week ? Number(o.week) : ""; return o; }
 function meetingFromForm(f) { return formFields(f, ["title", "date", "attendees", "area", "notes", "privateNote"]); }
-function kpiFromForm(f) { return formFields(f, ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated"]); }
+function kpiFromForm(f) { return formFields(f, ["name", "formula", "unit", "source", "period", "owner", "baseline", "baselinePeriod", "validated", "area", "target"]); }
 
 document.addEventListener("submit", async e => {
   const f = e.target.closest("form[data-form]"); if (!f) return; e.preventDefault();
