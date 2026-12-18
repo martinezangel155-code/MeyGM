@@ -123,5 +123,56 @@ window.SH_AUDIT = { lists: { primus: {
     ] }
     ] }
   },
-  statuses: ["Pendiente", "En proceso", "Listo", "No aplica"]
+  statuses: ["Pendiente", "En proceso", "Listo", "No aplica"],
+  inspections: [
+    { id: "bpm", name: "Recorrido de buenas prácticas e inocuidad", items: [
+      "Personal con ropa limpia, redecilla, sin joyería y sin comer en áreas de producto",
+      "Estaciones de lavado de manos con jabón, papel toalla y agua",
+      "Baños limpios y abastecidos",
+      "Superficies de contacto y equipos limpios",
+      "Pisos y desagües limpios, sin agua estancada",
+      "Sin evidencia de plagas; trampas en su lugar e intactas",
+      "Sin vidrio ni plástico quebrado en áreas de producto",
+      "Químicos rotulados y guardados fuera de las áreas de producto",
+      "Producto separado del piso y de las paredes, rotulado y en orden FIFO",
+      "Sin condensación goteando sobre producto o empaque",
+      "Material de empaque protegido y cubierto",
+      "Termómetros de cámaras funcionando y lecturas registradas",
+      "Basura en contenedores tapados y retirada a tiempo",
+      "Puertas y cortinas cerradas; sin aberturas al exterior"
+    ] },
+    { id: "seg", name: "Recorrido de seguridad (OSHA)", items: [
+      "Rutas de salida libres y letreros de salida encendidos",
+      "Extintores accesibles, cargados y con inspección del mes",
+      "Botiquín completo y lavaojos funcionando",
+      "Pasillos marcados y libres de obstáculos",
+      "Racks sin daños y estibas estables",
+      "Montacargas con checklist del turno firmado",
+      "Muelles con protección contra caídas y camiones asegurados",
+      "Paneles eléctricos accesibles, sin cables dañados",
+      "Guardas puestas en máquinas con partes móviles",
+      "Personal usando el EPP requerido (botas, guantes, ropa para frío)",
+      "Puertas de cámaras frías abren desde adentro",
+      "Pisos secos y sin riesgo de resbalones",
+      "Químicos con etiqueta y fichas SDS disponibles",
+      "Agua y descanso disponibles en zonas calientes"
+    ] }
+  ],
+  trainings: [
+    { name: "Higiene y buenas prácticas (BPM)", months: 12 },
+    { name: "Inocuidad y cultura de inocuidad", months: 12 },
+    { name: "Comunicación de peligros químicos (HazCom)", months: "" },
+    { name: "Operación de montacargas", months: 36 },
+    { name: "Plan de emergencia y evacuación", months: "" },
+    { name: "Uso de extintores", months: 12 },
+    { name: "Primeros auxilios y RCP", months: 24 },
+    { name: "Bloqueo y etiquetado (lockout/tagout)", months: "" },
+    { name: "Equipo de protección personal (EPP)", months: "" },
+    { name: "Trabajo en cámaras frías", months: "" },
+    { name: "Levantamiento seguro de cargas", months: "" },
+    { name: "Defensa alimentaria", months: "" },
+    { name: "Trazabilidad y retiro de producto", months: "" },
+    { name: "HACCP", months: "" },
+    { name: "Limpieza y sanitización", months: "" }
+  ]
 };

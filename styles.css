@@ -109,3 +109,4 @@ th,td{text-align:start;border-bottom:1px solid var(--line);padding:6px 4px;verti
 .node.vac{border-style:dashed;border-color:#b7791f}.node.demo{outline:2px dotted #b7791f}
 .cmp{display:grid;gap:12px}@media(min-width:900px){.cmp{grid-template-columns:1fr 1fr}}
 @media print{.org{overflow:visible}.node{break-inside:avoid}}
+.yn{display:flex;gap:6px;margin-bottom:6px}.yn label{flex:1;margin:0}.yn input{position:absolute;opacity:0;pointer-events:none}.yn span{display:block;text-align:center;padding:8px 4px;border:1px solid var(--line);border-radius:10px;font-weight:600;font-size:14px;color:var(--ink)}.yn input:checked+span{background:var(--leaf);color:#fff;border-color:var(--leaf)}.yn input:focus-visible+span{outline:2px solid var(--leaf);outline-offset:2px}

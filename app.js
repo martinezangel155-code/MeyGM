@@ -119,7 +119,7 @@ function completeTask(t, evidence) {
 let view = "hoy", sub = {};
 function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 function render() {
-  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["registros","auditoria","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
   banner();
   const fn = VIEWS[view] || VIEWS.hoy;
   $("#view").innerHTML = fn();
@@ -175,6 +175,7 @@ VIEWS.hoy = () => {
   <div class="row between"><h2>Mis 3 prioridades de hoy</h2><div class="row"><button class="btn sm" data-act="whereStart">¿Por dónde empiezo?</button><button class="btn sm alt" data-act="go" data-view="asistente">Asistente</button></div></div>
   <div class="card">${prHtml || '<div class="empty">No hay tareas abiertas para priorizar.</div>'}</div>
   ${captureCard()}
+  ${(() => { const al = regAlerts(); return al.length ? `<div class="card hl"><h3>Registros</h3><ul class="list-plain">${al.map(x => `<li>${x}</li>`).join("")}</ul><button class="btn sm" data-act="go" data-view="registros">Ir a Registros</button></div>` : ""; })()}
   ${section("Vencimientos", dueList.map(t => taskRow(t)).join(""), "Nada más vence hoy.")}
   ${section("Bloqueos", blocked.map(t => taskRow(t)).join(""), "Sin bloqueos.")}
   ${section("Seguimientos", follow.map(t => taskRow(t)).join(""), "Sin seguimientos para hoy.")}
@@ -262,6 +263,7 @@ function issueRow(i) {
 VIEWS.mas = () => `<h2>Más</h2>${[
   ["asistente", "Asistente (IA)", "Pregúntale qué hacer, pídele borradores o ideas. Solo propone: nada se guarda sin que tú lo confirmes."],
   ["biblioteca", "Cargos y manual de procedimientos", "Funciones típicas de cada cargo en una empresa de produce y 17 procedimientos base para adaptar."],
+  ["registros", "Registros: temperaturas, inspecciones y capacitaciones", "Lecturas de cámaras en °C/°F con alertas, recorridos rápidos de inocuidad y seguridad, y vencimientos de capacitación."],
   ["auditoria", "Preparación de auditoría", "PrimusGFS v4.0, FDA y seguridad laboral OSHA para el warehouse: documento, responsable, fecha y porcentaje de avance."],
   ["productos", "Productos y calidad", "Temperatura, humedad, vida útil, etileno y cuidados de cada producto, con fuentes (FDA, UC Davis, USDA, PrimusGFS)."],
   ["indicadores", "Indicadores", "Fórmula, fuente, línea base y valores. Si falta un dato se muestra “Sin datos”."],
@@ -453,6 +455,113 @@ function auPrint() {
   ${L2.modules.map(m => { const pr = auProgress(m.items); return `<h3>${esc(m.name)} · ${pr.pct}%</h3><table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Requisito</th><th align="left">Estado</th><th align="left">Documento</th><th align="left">Responsable</th><th align="left">Fecha</th></tr>${m.items.map(i => { const r = auRec(i.id) || {}; return `<tr style="border-top:1px solid #ccc"><td>${esc(i.text)}</td><td>${esc(auStatus(i.id))}</td><td>${esc(r.doc || "")}</td><td>${esc(r.owner || "")}</td><td>${esc(r.due ? fmt(r.due) : "")}</td></tr>`; }).join("")}</table>`; }).join("")}</div>`);
 }
 
+/* ---------- registros: temperatura, inspecciones, capacitaciones ---------- */
+const r1 = n => (Math.round(n * 10) / 10).toString();
+const cToF = c => c * 9 / 5 + 32, fToC = f => (f - 32) * 5 / 9;
+const fmtT = c => c === "" || c == null || isNaN(c) ? "—" : `${r1(c)} °C (${r1(cToF(c))} °F)`;
+const rangeTxt = r => r.minC !== "" && r.maxC !== "" ? `${fmtT(r.minC)} a ${fmtT(r.maxC)}` : r.minC !== "" ? `mínimo ${fmtT(r.minC)}` : r.maxC !== "" ? `máximo ${fmtT(r.maxC)}` : "rango sin definir";
+const outRange = (room, c) => room && ((room.minC !== "" && c < room.minC) || (room.maxC !== "" && c > room.maxC));
+const nowHM = () => new Date().toTimeString().slice(0, 5);
+const rooms = () => all("room").sort((a, b) => a.name.localeCompare(b.name));
+const readings = () => all("temp").sort((a, b) => (b.date + b.time + b.createdAt).localeCompare(a.date + a.time + a.createdAt));
+const fmtY = s => { const d = parseD(s); return d ? d.toLocaleDateString("es-US", { day: "numeric", month: "short", year: "numeric" }) : "sin fecha"; };
+const trainExp = t => t.expires || "";
+function regAlerts() {
+  const td = today(); const out = [];
+  const rs = rooms(); const rd = readings();
+  const miss = rs.filter(r => !rd.some(x => x.roomId === r.id && x.date === td));
+  if (miss.length) out.push(`Faltan lecturas de temperatura hoy: ${miss.map(r => esc(r.name)).join(", ")}`);
+  const bad = rd.filter(x => x.out && x.date >= addDays(td, -1));
+  if (bad.length) out.push(`${bad.length} lectura${bad.length > 1 ? "s" : ""} fuera de rango en las últimas 24 horas`);
+  const tr = all("training"); const venc = tr.filter(t => trainExp(t) && trainExp(t) < td).length; const pronto = tr.filter(t => trainExp(t) && trainExp(t) >= td && trainExp(t) <= addDays(td, 60)).length;
+  if (venc) out.push(`${venc} capacitación${venc > 1 ? "es vencidas" : " vencida"}`);
+  if (pronto) out.push(`${pronto} capacitación${pronto > 1 ? "es vencen" : " vence"} en los próximos 60 días`);
+  return out;
+}
+VIEWS.registros = () => {
+  const tab = sub.rt || "temp";
+  const tabs = [["temp", "Temperaturas"], ["insp", "Inspecciones"], ["cap", "Capacitaciones"]].map(([k, l]) => `<button data-act="rtab" data-k="${k}" aria-pressed="${tab === k}">${l}</button>`).join("");
+  let body = "";
+  if (tab === "temp") {
+    const rs = rooms(), rd = readings(), td = today();
+    body = `<div class="card"><p class="muted small">Registra la lectura de cada cámara al inicio, a mitad y al final del turno (o según el procedimiento OP-02). Puedes escribirla en °F o en °C: la app guarda las dos. Si sale del rango, anota la acción que tomaste.</p>
+    <div class="row"><button class="btn sm" data-act="tempNew" ${rs.length ? "" : "disabled"}>Registrar lectura</button><button class="btn sm alt" data-act="roomNew">Agregar cámara</button>${rd.length ? '<button class="btn sm alt" data-act="tempPrint">Imprimir o PDF</button>' : ""}</div></div>
+    ${rs.length ? rs.map(r => { const last = rd.find(x => x.roomId === r.id); const n = rd.filter(x => x.roomId === r.id && x.date === td).length;
+      return `<div class="card"><div class="row between"><b>${esc(r.name)}</b><button class="btn sm alt" data-act="roomEdit" data-id="${r.id}">Editar</button></div><p class="small muted">Rango: ${rangeTxt(r)}</p>
+      <p>${last ? `Última: <b>${fmtT(last.valueC)}</b> · ${esc(fmt(last.date))} ${esc(last.time)} ${last.out ? '<span class="pill r">Fuera de rango</span>' : '<span class="pill g">En rango</span>'}` : '<span class="muted">Sin lecturas</span>'}</p>
+      <div class="row between"><span class="small ${n ? "" : "muted"}">${n} lectura${n === 1 ? "" : "s"} hoy</span><button class="btn sm" data-act="tempNew" data-room="${r.id}">Registrar</button></div></div>`; }).join("") : '<div class="empty">Primero agrega tus cámaras con su rango de temperatura. El rango lo define calidad según la ficha de cada producto.</div>'}
+    ${rd.length ? `<h2>Últimas lecturas</h2><div class="card">${rd.slice(0, 30).map(x => { const r = get(x.roomId); return `<div class="item"><div class="body"><b>${esc(r ? r.name : "Cámara borrada")}</b> · ${fmtT(x.valueC)} ${x.out ? '<span class="pill r">Fuera de rango</span>' : ""}<div class="small muted">${esc(fmt(x.date))} ${esc(x.time)}${x.by ? " · " + esc(x.by) : ""}${x.entered ? " · anotado como " + esc(x.entered) : ""}</div>${x.action ? `<div class="small">Acción: ${esc(x.action)}</div>` : ""}</div></div>`; }).join("")}</div>` : ""}`;
+  } else if (tab === "insp") {
+    const ins = all("insp").sort((a, b) => (b.date + b.createdAt).localeCompare(a.date + a.createdAt));
+    body = `<div class="card"><p class="muted small">Recorridos rápidos desde el teléfono. Cada respuesta “No” se convierte en una tarea para corregirla.</p><div class="row">${AU.inspections.map(t => `<button class="btn sm" data-act="inspNew" data-tpl="${t.id}">Nuevo: ${esc(t.name)}</button>`).join("")}</div></div>
+    ${ins.length ? `<h2>Recorridos hechos</h2><div class="card">${ins.map(x => `<div class="item"><div class="body"><button class="t" data-act="inspView" data-id="${x.id}">${esc(x.name)}</button><div class="tags"><span>${esc(fmt(x.date))}</span><span class="pill ${x.score >= 90 ? "g" : x.score >= 70 ? "y" : "r"}">${x.score}% cumple</span>${x.noCount ? `<span>${x.noCount} por corregir</span>` : ""}${x.by ? `<span>${esc(x.by)}</span>` : ""}</div></div></div>`).join("")}</div>` : '<div class="empty">Aún no hay recorridos.</div>'}`;
+  } else {
+    const td = today(); const tr = all("training").sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    const venc = tr.filter(t => trainExp(t) && trainExp(t) < td), pronto = tr.filter(t => trainExp(t) && trainExp(t) >= td && trainExp(t) <= addDays(td, 60));
+    const row = t => `<div class="item"><div class="body"><button class="t" data-act="capEdit" data-id="${t.id}">${esc(t.person)} · ${esc(t.topic)}</button><div class="tags"><span>${esc(fmtY(t.date))}</span>${trainExp(t) ? `<span class="pill ${trainExp(t) < td ? "r" : trainExp(t) <= addDays(td, 60) ? "y" : "g"}">Vence ${esc(fmtY(trainExp(t)))}</span>` : ""}${t.trainer ? `<span>${esc(t.trainer)}</span>` : ""}</div></div></div>`;
+    body = `<div class="card"><p class="muted small">Quién recibió qué capacitación, cuándo y cuándo vence. Puedes registrar a varias personas de una vez, una por línea. Las vigencias sugeridas se pueden cambiar.</p><div class="row"><button class="btn sm" data-act="capNew">Registrar capacitación</button>${tr.length ? '<button class="btn sm alt" data-act="capPrint">Imprimir o PDF</button>' : ""}</div></div>
+    ${venc.length ? section("Vencidas", venc.map(row).join(""), "") : ""}${pronto.length ? section("Vencen en los próximos 60 días", pronto.map(row).join(""), "") : ""}
+    ${section("Todas", tr.map(row).join(""), "Aún no hay capacitaciones registradas.")}`;
+  }
+  return `<h2>Registros</h2><div class="tabs">${tabs}</div>${body}`;
+};
+function roomForm(r) {
+  r = r || { id: uid("rm"), kind: "room", name: "", minC: "", maxC: "" };
+  openSheet(`${sheetHead(r.name ? "Editar cámara" : "Agregar cámara")}<form data-form="room" data-id="${r.id}" class="mv" style="gap:10px">
+  <label>Nombre<input name="name" value="${esc(r.name)}" placeholder="Ej.: Cámara 1 hierbas" required></label>
+  <label>Unidad del rango<select name="unit"><option value="F">°F</option><option value="C">°C</option></select></label>
+  <div class="row"><label style="flex:1">Mínimo<input name="min" type="number" step="0.1" inputmode="decimal" value="${r.minC === "" ? "" : r1(cToF(r.minC))}"></label><label style="flex:1">Máximo<input name="max" type="number" step="0.1" inputmode="decimal" value="${r.maxC === "" ? "" : r1(cToF(r.maxC))}"></label></div>
+  <p class="small muted">Referencia de la base de productos: la mayoría de hierbas y hojas verdes a 0 °C (32 °F); albahaca por encima de 10 °C (50 °F). El rango final lo define y aprueba calidad.</p>
+  <button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function tempForm(roomId) {
+  const rs = rooms(); const r = { id: uid("tp"), kind: "temp", roomId: roomId || (rs[0] && rs[0].id), date: today(), time: nowHM(), valueC: "", entered: "", by: S.settings.tempBy || "", action: "", out: false };
+  openSheet(`${sheetHead("Registrar lectura")}<form data-form="temp" data-id="${r.id}" class="mv" style="gap:10px">
+  <label>Cámara<select name="roomId">${rs.map(x => `<option value="${x.id}" ${x.id === r.roomId ? "selected" : ""}>${esc(x.name)} · ${rangeTxt(x)}</option>`).join("")}</select></label>
+  <div class="row"><label style="flex:2">Lectura<input name="value" type="number" step="0.1" inputmode="decimal" required></label><label style="flex:1">Unidad<select name="unit"><option value="F" ${S.settings.tempUnit !== "C" ? "selected" : ""}>°F</option><option value="C" ${S.settings.tempUnit === "C" ? "selected" : ""}>°C</option></select></label></div>
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${r.date}"></label><label style="flex:1">Hora<input type="time" name="time" value="${r.time}"></label></div>
+  <label>Quién la tomó<input name="by" value="${esc(r.by)}"></label>
+  <label>Acción si está fuera de rango<textarea name="action" rows="2" placeholder="Ej.: se cerró la puerta, se avisó a mantenimiento, se revisó el producto"></textarea></label>
+  <p class="small" id="tempMsg" style="color:var(--warn)"></p><button class="btn" type="submit">Guardar</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function tempReport() {
+  const from = addDays(today(), -30); const rd = readings().filter(x => x.date >= from);
+  openSheet(`${sheetHead("Registro de temperaturas", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Registro de temperatura de cámaras</h2><p class="small">Del ${esc(fmtLong(from))} al ${esc(fmtLong(today()))}</p>
+  ${rooms().map(r => { const xs = rd.filter(x => x.roomId === r.id); return `<h3>${esc(r.name)} · rango ${rangeTxt(r)}</h3>${xs.length ? `<table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Fecha</th><th align="left">Hora</th><th align="left">°C</th><th align="left">°F</th><th align="left">Estado</th><th align="left">Tomó</th><th align="left">Acción</th></tr>${xs.map(x => `<tr style="border-top:1px solid #ccc"><td>${esc(fmt(x.date))}</td><td>${esc(x.time)}</td><td>${r1(x.valueC)}</td><td>${r1(cToF(x.valueC))}</td><td>${x.out ? "FUERA DE RANGO" : "En rango"}</td><td>${esc(x.by || "")}</td><td>${esc(x.action || "")}</td></tr>`).join("")}</table>` : "<p>Sin lecturas en el periodo.</p>"}`; }).join("")}<p class="small">Revisó: ____________  Fecha: ________</p></div>`);
+}
+function inspForm(tplId) {
+  const tpl = AU.inspections.find(x => x.id === tplId); const r = { id: uid("in"), kind: "insp", tpl: tplId, name: tpl.name, date: today(), by: "", answers: [], score: 0, noCount: 0 };
+  openSheet(`${sheetHead(tpl.name)}<form data-form="insp" data-id="${r.id}" class="mv" style="gap:10px">
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${r.date}"></label><label style="flex:1">Hizo el recorrido<input name="by"></label></div>
+  ${tpl.items.map((q, i) => `<div class="card" style="margin:0"><p style="margin:0 0 6px">${i + 1}. ${esc(q)}</p><div class="yn">${["Sí", "No", "No aplica"].map(v => `<label><input type="radio" name="q${i}" value="${v}"><span>${v}</span></label>`).join("")}</div><input name="n${i}" placeholder="Nota (obligatoria si es No)" aria-label="Nota"></div>`).join("")}
+  <p class="small" id="inspMsg" style="color:var(--warn)"></p><button class="btn" type="submit">Guardar recorrido</button></form>`);
+  $("#sheetBody form")._draft = r;
+}
+function inspView(x) {
+  openSheet(`${sheetHead(x.name, '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · ${esc(x.name)}</h2><p class="small">Fecha: ${esc(fmtLong(x.date))}${x.by ? " · Hizo el recorrido: " + esc(x.by) : ""} · Cumplimiento: ${x.score}%</p>
+  <table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Punto</th><th align="left">Resultado</th><th align="left">Nota</th></tr>${x.answers.map(a => `<tr style="border-top:1px solid #ccc"><td>${esc(a.q)}</td><td>${esc(a.a)}</td><td>${esc(a.note || "")}</td></tr>`).join("")}</table><p class="small">Firma: ____________</p></div>`);
+}
+function capForm(t) {
+  const isNew = !t; t = t || { id: uid("cp"), kind: "training", person: "", topic: "", date: today(), trainer: "", months: "", expires: "", evidence: "" };
+  const topics = AU.trainings.map(x => x.name); const other = t.topic && !topics.includes(t.topic);
+  openSheet(`${sheetHead(isNew ? "Registrar capacitación" : "Editar capacitación")}<form data-form="training" data-id="${t.id}" class="mv" style="gap:10px">
+  <label>${isNew ? "Personas (una por línea)" : "Persona"}<textarea name="person" rows="${isNew ? 3 : 1}" required>${esc(t.person)}</textarea></label>
+  <label>Tema<select name="topicSel" data-act="capTopic"><option value="">Elige un tema</option>${topics.map(x => `<option ${x === t.topic ? "selected" : ""}>${esc(x)}</option>`).join("")}<option value="otro" ${other ? "selected" : ""}>Otro</option></select></label>
+  <label>Otro tema<input name="topicOther" value="${other ? esc(t.topic) : ""}" placeholder="Solo si elegiste Otro"></label>
+  <div class="row"><label style="flex:1">Fecha<input type="date" name="date" value="${esc(t.date)}"></label><label style="flex:1">Vigencia (meses)<input name="months" type="number" min="0" inputmode="numeric" value="${esc(t.months)}" placeholder="Sin vencimiento"></label></div>
+  <label>Quién la dio<input name="trainer" value="${esc(t.trainer)}"></label>
+  <label>Evidencia<input name="evidence" value="${esc(t.evidence)}" placeholder="Ej.: lista firmada en carpeta Capacitación"></label>
+  <p class="small muted">Vigencias sugeridas: montacargas, reevaluación cada 3 años (OSHA 1910.178); extintores, cada año (OSHA 1910.157); primeros auxilios y RCP, según el certificado (normalmente 2 años). Las demás las defines tú o calidad.</p>
+  <p class="small" id="capMsg" style="color:var(--warn)"></p><div class="row"><button class="btn" type="submit">Guardar</button>${isNew ? "" : `<button class="btn alt warn" type="button" data-act="capDel" data-id="${t.id}">Borrar</button>`}</div></form>`);
+  $("#sheetBody form")._draft = t;
+}
+function capReport() {
+  const td = today(); const tr = all("training").sort((a, b) => a.person.localeCompare(b.person) || (b.date || "").localeCompare(a.date || ""));
+  openSheet(`${sheetHead("Capacitaciones", '<button class="btn sm" data-act="printReport">Imprimir o PDF</button>')}<div class="report" id="reportBox"><h2>Superior Herbs · Registro de capacitaciones</h2><p class="small">Fecha: ${esc(fmtLong(td))}</p><table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Persona</th><th align="left">Tema</th><th align="left">Fecha</th><th align="left">Vence</th><th align="left">Dio</th><th align="left">Evidencia</th></tr>${tr.map(t => `<tr style="border-top:1px solid #ccc"><td>${esc(t.person)}</td><td>${esc(t.topic)}</td><td>${esc(fmtY(t.date))}</td><td>${trainExp(t) ? esc(fmtY(trainExp(t))) + (trainExp(t) < td ? " (VENCIDA)" : "") : "—"}</td><td>${esc(t.trainer || "")}</td><td>${esc(t.evidence || "")}</td></tr>`).join("")}</table></div>`);
+}
+
 /* ---------- biblioteca: cargos y manual ---------- */
 const sopText = x => `${x.code} · ${x.title}\nÁrea: ${x.area}\nResponsable: ${x.owner}\nEstado: BORRADOR DE REFERENCIA, adaptar a Superior y validar con calidad y el responsable del área. Cambios técnicos de inocuidad requieren aprobación.\n\n1. Objetivo\n${x.objective}\n\n2. Alcance\nAplica a: (definir productos, áreas y turnos)\n\n3. Procedimiento\n${x.steps.map((s2, i) => `${i + 1}. ${s2}`).join("\n")}\n\n4. Límites y criterios\n${x.limits}\n\n5. Registros\n${x.records.map(r => "- " + r).join("\n")}\n\n6. Acciones correctivas\n${x.corrective}\n\n7. Revisión\nElaboró: ____  Revisó: ____  Aprobó: ____  Fecha: ____  Versión: 1`;
 const roleText = r => `Descripción de cargo: ${r.name}\nÁrea: ${r.area}\nReporta a: ${r.reportsTo}\n\nPropósito del puesto\n${r.purpose}\n\nFunciones principales\n${r.duties.map(d => "- " + d).join("\n")}\n\nIndicadores de desempeño\n${r.kpis.map(d => "- " + d).join("\n")}\n\nRequisitos y competencias\n${r.reqs.map(d => "- " + d).join("\n")}\n\nProcedimientos que aplica o supervisa\n${r.sops.map(id => { const x = LIB.SOPS.find(s2 => s2.id === id); return x ? `- ${x.code} ${x.title}` : ""; }).filter(Boolean).join("\n")}\n\nEstado: BORRADOR DE REFERENCIA. Adaptar a Superior, validar con la persona y el área; crear o cambiar puestos requiere aprobación de los socios.`;
@@ -501,6 +610,7 @@ function aiContext() {
   L.push("Riesgos y hallazgos abiertos (no privados):"); all("issue").filter(i => !i.private && i.status !== "Cerrado").slice(0, 20).forEach(i => L.push(`- ${i.title} [${i.nature}${i.isRisk ? ", riesgo " + (i.severity || "") : ""}]`));
   L.push("Indicadores:"); all("kpi").forEach(k => L.push(`- ${k.name}: línea base ${k.baseline === "" || k.baseline == null ? "sin datos" : k.baseline + " " + k.unit}`));
   L.push("Biblioteca de la app: cargos típicos (" + LIB.ROLES.map(r => r.name).join(", ") + ") y procedimientos base (" + LIB.SOPS.map(x => x.code + " " + x.title).join(", ") + ").");
+  { const al = regAlerts(); if (al.length) L.push("Alertas de registros: " + al.join("; ").replace(/<[^>]+>/g, "")); const rs = rooms(); if (rs.length) L.push("Cámaras: " + rs.map(r => { const last = readings().find(x => x.roomId === r.id); return `${r.name} (rango ${rangeTxt(r)}; última ${last ? fmtT(last.valueC) + " el " + last.date + (last.out ? " FUERA DE RANGO" : "") : "sin lecturas"})`; }).join("; ")); const ins = all("insp").sort((a, b) => b.date.localeCompare(a.date))[0]; if (ins) L.push(`Último recorrido: ${ins.name} el ${ins.date}, ${ins.score}% cumple.`); }
   Object.values(AU.lists).forEach(l => { const its = l.modules.flatMap(m => m.items); const pr = auProgress(its); const info = auInfo(); L.push(`Lista de preparación ${l.title}: ${pr.pct}% listo (${pr.done} de ${pr.total})${l === AU.lists.primus ? (info.date ? ", auditoría el " + info.date : ", fecha de auditoría sin definir") + (info.certifier ? ", " + info.certifier : "") : ""}. Pendientes: ${its.filter(i => auStatus(i.id) !== "Listo" && auStatus(i.id) !== "No aplica").map(i => i.text + " [" + auStatus(i.id) + "]").join("; ")}`); });
   L.push("Base de productos (referencias públicas de almacenamiento óptimo):"); C.PRODUCTS.forEach(p => { const n = get("pn-" + p.id); L.push(`- ${p.name}: ${p.tempC}; HR ${p.rh}; vida ${p.life}; etileno: ${p.ethylene}${n ? `; estándar interno: ${n.internalTemp || "-"}, vida empacado ${n.packedLife || "por validar"}${n.validated ? " (validado)" : ""}` : ""}`); });
   return L.join("\n");
@@ -897,6 +1007,17 @@ document.addEventListener("click", async e => {
     case "ptab": sub.pt = b.dataset.k; render(); break;
     case "aftab": sub.af = b.dataset.k; render(); break;
     case "aktab": sub.ak = b.dataset.k; render(); break;
+    case "rtab": sub.rt = b.dataset.k; render(); break;
+    case "roomNew": roomForm(); break;
+    case "roomEdit": roomForm(get(id)); break;
+    case "tempNew": tempForm(b.dataset.room); break;
+    case "tempPrint": tempReport(); break;
+    case "inspNew": inspForm(b.dataset.tpl); break;
+    case "inspView": inspView(get(id)); break;
+    case "capNew": capForm(); break;
+    case "capEdit": capForm(get(id)); break;
+    case "capPrint": capReport(); break;
+    case "capDel": confirmSheet("¿Borrar este registro de capacitación?", () => { del(id); closeSheet(); render(); toast("Borrado."); }); break;
     case "auEdit": auForm(b.dataset.aid); break;
     case "auInfo": auInfoForm(); break;
     case "auPrint": auPrint(); break;
@@ -971,6 +1092,7 @@ document.addEventListener("change", e => {
   const el = e.target;
   if (el.dataset.act === "restore" && el.files[0]) { restore(el.files[0]); el.value = ""; return; }
   if (el.dataset.act === "togglePrivate") { openReport(el.dataset.k, el.checked); return; }
+  if (el.dataset.act === "capTopic") { const tp = AU.trainings.find(x => x.name === el.value); el.form.months.value = tp ? tp.months : ""; return; }
   if (el.dataset.step != null) { const f = el.closest("form"); const t = get(f.dataset.id); if (t) { t.steps[Number(el.dataset.step)].done = el.checked; const nx = t.steps.find(s => !s.done); if (nx) t.next = nx.t; put(t); f.next.value = t.next || ""; render(); } return; }
   const fil = el.closest("[data-filter]"); if (fil) { const f = sub[fil.dataset.filter]; f[el.name] = el.value; if (el.name !== "q") render(); }
 });
@@ -1014,6 +1136,19 @@ document.addEventListener("submit", async e => {
   else if (k === "incident") { Object.assign(rec, formFields(f, ["title", "date", "customer", "product", "cause", "area", "status"])); put(rec); }
   else if (k === "opp") { Object.assign(rec, formFields(f, ["name", "type", "party", "status", "margin", "capacity", "quality", "reliability", "nextAction", "nextDate", "notes"])); put(rec); }
   else if (k === "person") { Object.assign(rec, formFields(f, ["name", "role", "area", "reportsToId", "status", "vacancy", "duties"])); if (rec.reportsToId === rec.id) rec.reportsToId = ""; put(rec); }
+  else if (k === "room") { const u = f.unit.value; const cv = v => v === "" ? "" : (u === "F" ? fToC(Number(v)) : Number(v)); rec.name = f.name.value.trim(); rec.minC = cv(f.min.value); rec.maxC = cv(f.max.value); if (rec.minC !== "" && rec.maxC !== "" && rec.minC > rec.maxC) { toast("El mínimo es mayor que el máximo."); return; } put(rec); }
+  else if (k === "temp") { const room = get(f.roomId.value); const v = Number(f.value.value); const u = f.unit.value; if (f.value.value === "" || isNaN(v)) return; const c = u === "F" ? fToC(v) : v; const out = outRange(room, c); const action = f.action.value.trim();
+    if (out && !action) { $("#tempMsg").textContent = `Está fuera de rango (${fmtT(c)}; rango ${rangeTxt(room)}). Anota la acción que tomaste.`; f.action.focus(); return; }
+    Object.assign(rec, { roomId: room.id, valueC: c, entered: `${r1(v)} °${u}`, date: f.date.value || today(), time: f.time.value, by: f.by.value.trim(), action, out }); put(rec); S.settings.tempUnit = u; S.settings.tempBy = rec.by; persist();
+    if (out) { put(newTask({ title: "Temperatura fuera de rango: " + room.name + " " + fmtT(c), area: "Logística y cadena de frío", priority: "Alta", due: today(), next: "Verificar que la cámara volvió al rango y evaluar el producto afectado", closeCriteria: "Cámara en rango confirmada y decisión sobre el producto registrada" })); closeSheet(); toast("Guardado. Se creó una tarea de seguimiento."); render(); return; } }
+  else if (k === "insp") { const tpl = AU.inspections.find(x => x.id === rec.tpl); const ans = []; for (let i = 0; i < tpl.items.length; i++) { const a = (f.querySelector(`input[name=q${i}]:checked`) || {}).value; const note = f[`n${i}`].value.trim(); if (!a) { $("#inspMsg").textContent = `Falta responder el punto ${i + 1}.`; f.querySelector(`input[name=q${i}]`).focus(); return; } if (a === "No" && !note) { $("#inspMsg").textContent = `Escribe una nota en el punto ${i + 1}: qué viste.`; f[`n${i}`].focus(); return; } ans.push({ q: tpl.items[i], a, note }); }
+    const ap = ans.filter(x => x.a !== "No aplica"); const nos = ans.filter(x => x.a === "No"); Object.assign(rec, { date: f.date.value || today(), by: f.by.value.trim(), answers: ans, score: ap.length ? Math.round((ap.length - nos.length) * 100 / ap.length) : 100, noCount: nos.length }); put(rec);
+    nos.forEach(x => put(newTask({ title: "Corregir: " + x.q, area: rec.tpl === "seg" ? "Almacén e inventario" : "Calidad e inocuidad", priority: "Media", due: addDays(today(), 7), next: x.note, closeCriteria: "Corregido y verificado en el siguiente recorrido" })));
+    closeSheet(); toast(nos.length ? `Recorrido guardado. ${nos.length} tarea${nos.length > 1 ? "s" : ""} creada${nos.length > 1 ? "s" : ""}.` : "Recorrido guardado. Todo cumple."); render(); return; }
+  else if (k === "training") { const topic = f.topicSel.value === "otro" ? f.topicOther.value.trim() : f.topicSel.value; if (!topic) { $("#capMsg").textContent = "Elige o escribe el tema."; return; } const months = f.months.value === "" ? "" : Number(f.months.value); const date = f.date.value || today(); let expires = ""; if (months && date) { const d = parseD(date); d.setMonth(d.getMonth() + months); expires = isoD(d); }
+    const base = { topic, date, months, expires, trainer: f.trainer.value.trim(), evidence: f.evidence.value.trim() }; const people = lines(f.person.value); if (!people.length) return;
+    if (get(rec.id)) { Object.assign(rec, base, { person: people.join(", ") }); put(rec); } else people.forEach((p2, i) => put({ ...rec, ...base, id: i ? uid("cp") : rec.id, person: p2 }));
+    closeSheet(); toast(people.length > 1 ? `${people.length} capacitaciones registradas.` : "Guardado."); render(); return; }
   else if (k === "audit") { const o = formFields(f, ["status", "doc", "owner", "due", "notes"]); if (o.status === "No aplica" && !o.notes) { $("#auMsg").textContent = "Escribe por qué no aplica: el auditor lo va a preguntar."; f.notes.focus(); return; } Object.assign(rec, o); put(rec); }
   else if (k === "auditinfo") { Object.assign(rec, formFields(f, ["date", "certifier", "scope", "previous", "notes"])); put(rec); }
   else if (k === "prodnote") { Object.assign(rec, formFields(f, ["internalTemp", "packedLife", "notes", "validated"])); put(rec); }
