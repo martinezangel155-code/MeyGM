@@ -119,7 +119,7 @@ function completeTask(t, evidence) {
 let view = "hoy", sub = {};
 function go(v) { view = v; try { sessionStorage.setItem("shmg.view", v); } catch (e) {} render(); $("#view").focus({ preventScroll: true }); window.scrollTo(0, 0); }
 function render() {
-  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["asistente","productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
+  document.querySelectorAll("nav.bottom button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (["productos","biblioteca","indicadores","incidentes","oportunidades","estructura","documentos","informes","datos"].includes(view) && b.dataset.view === "mas") ? "page" : "false"));
   banner();
   const fn = VIEWS[view] || VIEWS.hoy;
   $("#view").innerHTML = fn();
